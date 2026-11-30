@@ -80,7 +80,7 @@ export async function getBaseImageDataAtBlock(tokenId: number, blockNumber: bigi
 /**
  * The image as rendered on-chain: the base art (zombie or original, 40x40)
  * embedded centred into the token's grid, dropped entirely for a blank canvas,
- * with the overlay XOR'd on top when customized.
+ * with the overlay XOR'd on top when one is stored.
  */
 export async function getActiveImageData(tokenId: number): Promise<Uint8Array> {
     const [rawBase, canvasInfo] = await Promise.all([
@@ -90,7 +90,7 @@ export async function getActiveImageData(tokenId: number): Promise<Uint8Array> {
     const base = canvasInfo.baseCleared
         ? emptyBitmap(canvasInfo.gridSize)
         : fitToGrid(rawBase, canvasInfo.gridSize);
-    if (!canvasInfo.customized) return base;
+    if (!canvasInfo.hasOverlay) return base;
 
     const transform = await getTransformData(tokenId);
     return composite(base, transform);

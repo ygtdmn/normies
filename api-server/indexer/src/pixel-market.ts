@@ -11,8 +11,6 @@ import {
   pixelLedgerEvent,
   pixelSupply,
   pixelTransform,
-  tokenData,
-  zombieTokenState,
 } from "ponder:schema";
 import { hexToBytes, parseAbi } from "viem";
 import {
@@ -23,6 +21,7 @@ import {
   embedCentered,
   eventMeta,
   gridSizeFromLength,
+  baseArt,
   upsertCanvasState,
   type EventMeta,
   type IndexingContext,
@@ -159,14 +158,7 @@ async function baseBitmap(
   cleared: boolean,
 ): Promise<Uint8Array | null> {
   if (cleared) return new Uint8Array(bytesForGrid(gridSize));
-  const zombie = await context.db.find(zombieTokenState, { tokenId });
-  let raw: `0x${string}` | null = null;
-  if (zombie?.isZombie && zombie.bitmap) {
-    raw = zombie.bitmap;
-  } else {
-    const data = await context.db.find(tokenData, { tokenId });
-    raw = data?.rawImageData ?? null;
-  }
+  const raw = await baseArt(context, tokenId);
   if (!raw) return null;
   return embedCentered(hexToBytes(raw), 40, gridSize);
 }
@@ -371,7 +363,7 @@ ponder.on("NormiesCanvasStorageV2:TransformedImageDataSet", async ({ event, cont
   await upsertCanvasState(
     context,
     tokenId,
-    { customized: true, latestTransformBitmap: bitmap, lockedPixels: locked },
+    { latestTransformBitmap: bitmap, lockedPixels: locked },
     meta,
   );
 });
@@ -404,7 +396,7 @@ ponder.on("NormiesCanvasStorageV2:TransformCleared", async ({ event, context }) 
   await upsertCanvasState(
     context,
     tokenId,
-    { customized: false, latestTransformBitmap: null, lockedPixels: 0 },
+    { latestTransformBitmap: null, lockedPixels: 0 },
     meta,
   );
 });
@@ -439,7 +431,7 @@ ponder.on("NormiesCanvasV2:PixelsTransformed", async ({ event, context }) => {
   await upsertCanvasState(
     context,
     tokenId,
-    { customized: true, lockedPixels: Number(changeCount) },
+    { lockedPixels: Number(changeCount) },
     eventMeta(event),
   );
 });

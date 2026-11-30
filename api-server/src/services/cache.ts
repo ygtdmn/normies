@@ -39,7 +39,10 @@ export const isTransformedCache = new LRUCache<number, boolean>({
 export interface CanvasInfo {
     actionPoints: number;
     level: number;
+    /** The "Customized" trait: the art differs from the base art (NormiesRendererV7 rule, derived by the indexer). */
     customized: boolean;
+    /** An overlay is stored. It can be stored without changing the art, so image code reads this, not `customized`. */
+    hasOverlay: boolean;
     delegate: string;
     delegateSetBy: string;
     gridSize: number;

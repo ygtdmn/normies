@@ -180,7 +180,7 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/canvas/info`
-  - Canvas level, action points (pixels attached), customized flag, delegate, delegate setter, `gridSize`, `baseCleared`, `migrated`, `lockedPixels`, and `freePixels`.
+  - Canvas level, action points (pixels attached), `customized` (the art differs from the original: a changed pixel, a blank base, or an enlarged canvas; an overlay that changes nothing does not count), `hasOverlay` (an overlay is stored), delegate, delegate setter, `gridSize`, `baseCleared`, `migrated`, `lockedPixels`, and `freePixels`.
   - Cache: `public, max-age=60, s-maxage=60`
 
 ## Canvas
