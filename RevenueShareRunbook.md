@@ -1,7 +1,8 @@
 # Revenue share runbook
 
 How the Normies revenue share runs, what to do every month, and what to do when something goes wrong. Checked
-against the code, the deployed contracts and the server on 25 October 2026.
+against the code, the deployed contracts and the server on 25 October 2026; approval mode turned off on 30 November
+2026.
 
 The server itself (access, the vault, rebuilding it) is documented in the private ygtdmn/normies-infra repo. This
 runbook only names what it needs from there.
@@ -14,8 +15,9 @@ runbook only names what it needs from there.
 - **Once a month.** On the 1st at 03:00 UTC (plus up to 15 minutes) the server's job builds an epoch covering
   everything since the last one. It scores every wallet from chain data, rebuilds the result on a second RPC, and
   publishes the payout file.
-- **You approve it.** The job runs in approval mode: it stops before posting and pages Discord. You check the epoch
-  and post it with one command.
+- **It posts by itself.** Since December 2026 the job posts the epoch as soon as the second RPC agrees and the file
+  is public. Discord gets the job's "finished" message and the watcher's `EpochPosted` page; that is your cue to
+  check it (below). Approval mode can be turned back on with one setting.
 - **Claims open 24 hours after the post.** Until then the Operations Safe can cancel it. After that it pays out for
   good. Holders claim at [normies.art/lab/pixel-market](https://normies.art/lab/pixel-market), one transaction for
   every open epoch.
@@ -66,12 +68,12 @@ that is not right. The rules are in `api-server/src/revshare/guards.ts`.
 7. **Publish.** The file must be readable at its public URL,
    `https://api.normies.art/revshare/files/<id>.json` (the on-chain `dataURI`), before anything is posted. The job
    reads it back for up to 90 seconds.
-8. **Wait for approval.** In approval mode (`REVSHARE_REQUIRE_APPROVAL=true`, the setting today) the job writes
-   `/var/lib/normies-revshare/pending/<id>.json` and exits with code 2, which pages Discord. Without approval mode
-   it posts here and reads the posted epoch back.
+8. **Post.** With `REVSHARE_REQUIRE_APPROVAL=false` (the setting today) the job posts here and reads the posted
+   epoch back. In approval mode it writes `/var/lib/normies-revshare/pending/<id>.json` instead and exits with code
+   2, which pages Discord, until someone runs `approve <id>`.
 
-Running the job twice is harmless: a second run finds nothing new to post, or reminds about the epoch already
-waiting.
+Running the job twice is harmless: a second run finds nothing new to post (the previous epoch has not opened
+yet), or, in approval mode, reminds about the epoch already waiting.
 
 **How the file reaches the public.** The job writes it on the indexer server. nginx serves that folder at
 `indexer.normies.art/revshare-epochs/`, behind the same Cloudflare rule as the indexer (requests need the
@@ -114,17 +116,19 @@ stops, Discord shows one of:
 
 | Discord says | Meaning | Do |
 | --- | --- | --- |
-| **Revenue share: your action is needed on the server.** | An epoch is built, verified, public and waiting (exit code 2). The log lines show its block range, payout count, ETH total, root, file URL and the approve and reject commands. | Review and approve it (below). |
-| **Revenue share job finished. Check below whether it posted an epoch.** | Exit code 0. With approval mode this means nothing to post: the pool held nothing unreserved, the epoch would be shorter than 7,000 blocks, or the previous epoch is not open yet. The lines say which. | Usually nothing. |
+| **Revenue share job finished. Check below whether it posted an epoch.** | Exit code 0. Normally the lines end with `epoch <id> posted in block … and read back` and `claims open at …`. Otherwise there was nothing to post: the pool held nothing unreserved, the epoch would be shorter than 7,000 blocks, or the previous epoch is not open yet. The lines say which. | If it posted: check it within 24 hours (below). |
+| **Revenue share: your action is needed on the server.** | Exit code 2. Only in approval mode (an epoch is built, verified, public and waiting; the lines show the approve and reject commands) or when the job key lost POSTER and a Safe proposal was written. | Approve it (below), or see the POSTER row under "When the job fails". |
 | **Revenue share job FAILED (exit code N). Nothing was posted after the failing step.** | A check failed or an RPC call broke. | See "When the job fails". |
 
-The daily reminder pages again at 12:00 UTC for as long as an epoch waits.
+The watcher pages `EpochPosted` within minutes of the post: expected, it was the job.
 
-### Review and approve
+### Check the posted epoch (within 24 hours)
 
-Log in to the server (normies-infra has the details), then:
+The job already rebuilt the epoch on a second RPC before posting. This is the independent look, while the Operations
+Safe can still cancel it:
 
-1. `sudo normies revshare pending` shows what is waiting: id, block range, payouts, total ETH, root and file URL.
+1. The "finished" message and `sudo normies logs revshare 50` show the id, block range, payouts, total, root and
+   file URL.
 2. Open the file URL in a browser. It must load: that file is what every holder's claim proof comes from.
 3. Check it on an RPC of your own, not the job's. From any checkout of this repo, in `api-server` (with
    `CHAIN_ID=1` and the contract addresses from `deploy/revshare/revshare.env.example`):
@@ -133,29 +137,32 @@ Log in to the server (normies-infra has the details), then:
    RPC_URL=<your archive RPC> pnpm revshare verify https://api.normies.art/revshare/files/<id>.json
    ```
 
-   It must print `epoch <id> verified` and `epoch <id> is postable now`. Anyone can run this; every holder who wants
+   It must print `epoch <id> verified` and `… matches what the pool recorded`. Anyone can run this; every holder who wants
    to can check the same file. On the server, `sudo normies revshare verify <url>` does the same through the job's
    RPC.
-4. Sanity: the total is close to the pool's unreserved balance
-   ([api.normies.art/revshare/status](https://api.normies.art/revshare/status)); the payout count is in line with
-   the number of holders; the largest payouts go to the largest holders.
-5. Post it:
+4. Sanity: the total was close to the pool's unreserved balance before the post
+   ([api.normies.art/revshare/status](https://api.normies.art/revshare/status) now shows it as reserved); the payout
+   count is in line with the number of holders; the largest payouts go to the largest holders.
 
-   ```bash
-   sudo normies revshare approve <id>
-   ```
+If anything is wrong, the Operations Safe cancels it before claims open (see "A wrong epoch, before claims open").
+Otherwise nothing to do.
 
-   It refuses if the file changed since it was built, re-checks the pool and the public file, posts, reads the
-   epoch back and prints when claims open. The watcher then pages `EpochPosted` on Discord: expected, it was you.
+### In approval mode
+
+Only when `REVSHARE_REQUIRE_APPROVAL=true` (see "Changing things"). The run stops before posting and the reminder
+pages daily at 12:00 UTC while an epoch waits. `sudo normies revshare pending` shows it; check it as above (on your
+own RPC `verify` then prints `is postable now`), then:
+
+```bash
+sudo normies revshare approve <id>
+```
+
+It refuses if the file changed since it was built, re-checks the pool and the public file, posts, reads the epoch
+back and prints when claims open.
 
 To drop it instead: `sudo normies revshare reject <id>`. The file is withdrawn and the next run builds the range
 again. Wait 10 minutes before starting that run (`sudo systemctl start normies-revshare.service`): the API may still
 serve the rejected file, and the run would fail its public-file check.
-
-### The next 24 hours
-
-The epoch is posted but not open. If anything turns out wrong, the Operations Safe cancels it (see "A wrong epoch,
-before claims open"). Otherwise nothing to do.
 
 ### Claims open
 
@@ -217,7 +224,9 @@ checkout of this repo in `api-server` with the job's settings in env:
 
 ### A post nobody expected (stolen POSTER key)
 
-Any `EpochPosted` you did not approve means someone else holds the job key. A cancel alone does not stop them: the
+The job posts once a month, on the 1st between 03:00 and about 07:00 UTC, and its "finished" message names the
+epoch and transaction. Any `EpochPosted` at another time, or one the job's message does not match (id, root,
+transaction), means someone else holds the job key. A cancel alone does not stop them: the
 cancelled range comes back, and the key can post it again in the next block. The 24 hours before claims open are
 the whole defence.
 
@@ -231,7 +240,7 @@ the whole defence.
    key>, 4)`. Update the job key address in this runbook.
 4. **Operations Safe:** `pool.setPaused(false)`.
 5. Run the job (`sudo systemctl start normies-revshare.service`): it builds the cancelled range again under a new
-   id, and you approve it as usual.
+   id and posts it. To look at it first, turn approval mode on before this run (see "Changing things").
 
 At least three Operations signers must be able to sign within a day, weekends included.
 
@@ -266,7 +275,7 @@ commit that matches. An epoch that was waiting for approval is simply built agai
 | Change | How | Notes |
 | --- | --- | --- |
 | Scoring rules | Edit `api-server/src/revshare/config.ts`, merge to main. The server's checkout moves forward within a minute (never during a run) and Vercel redeploys the API. | A product decision: update the site copy and announce it before the epoch it applies to. The new `configHash` is recorded with every epoch. |
-| Approval mode off | `REVSHARE_REQUIRE_APPROVAL=false` in the vault's `revshare.env`, apply `--tags api`. | The job then posts by itself; the watcher still pages every `EpochPosted`. |
+| Approval mode on or off | `REVSHARE_REQUIRE_APPROVAL=true` (wait for `approve`) or `false` (posts by itself, today) in the vault's `revshare.env`, apply `--tags api`. | Not while a run is going: the playbook refuses. The watcher pages every `EpochPosted` either way. |
 | Discord pings | `DISCORD_MENTION` in `revshare-alert.env` (the job's alerts) and `watcher.env` (on-chain alerts), apply `--tags api`. | `<@your user id>`. Optional: not set today, since the alert channels notify on all messages. |
 | RPC keys | `scripts/rotate-alchemy-key` in normies-infra swaps the Alchemy key everywhere; `RPC_URL_VERIFY` is edited in the vault. | The verifier must stay an independent provider. |
 | Claim window | Operations Safe, `setClaimWindow(<seconds>)`. | At least 30 days; future epochs only. |
@@ -283,8 +292,8 @@ to the pool and flows into later epochs. Until someone sweeps, claims still work
 
 ## Monitoring
 
-- **The job's own alerts** (`revshare-alert.env`): every monthly run ends in a message, and the reminder pages while
-  an epoch waits. Exit code 2 is "action needed", anything else non-zero is a failure.
+- **The job's own alerts** (`revshare-alert.env`): every monthly run ends in a message, and in approval mode the
+  reminder pages while an epoch waits. Exit code 2 is "action needed", anything else non-zero is a failure.
 - **The on-chain watcher**: `EpochPosted`, `EpochCancelled`, `Withdrawn`, `RolesUpdated`, `PoolBpsSet`,
   `TeamSet` and ownership changes are urgent; `PausedSet` and `ClaimWindowSet` are notices. Every Admin Safe
   transaction is urgent, every Operations Safe transaction a notice.
@@ -298,9 +307,9 @@ to the pool and flows into later epochs. Until someone sweeps, claims still work
 
 | Command | Does |
 | --- | --- |
-| `sudo normies revshare pending` | What is waiting for approval. |
-| `sudo normies revshare approve <id>` | Post a waiting epoch. |
-| `sudo normies revshare reject <id>` | Drop it; the next run builds it again. |
+| `sudo normies revshare pending` | What is waiting for approval (approval mode). |
+| `sudo normies revshare approve <id>` | Post a waiting epoch (approval mode). |
+| `sudo normies revshare reject <id>` | Drop it; the next run builds it again (approval mode). |
 | `sudo normies revshare run --dry-run` | Build without sending anything. |
 | `sudo normies revshare verify <file or URL>` | Rebuild a file from chain and check it against the pool. |
 | `sudo normies revshare build --epoch <id> --from <block> --to <block>` | Build one epoch by hand. |
@@ -326,7 +335,7 @@ Units: `normies-revshare.service` and `.timer` (1st, 03:00 UTC), `normies-revsha
 | `RPC_URL` | an archive node | Reads history and sends the job's transactions. |
 | `RPC_URL_VERIFY` | an independent archive provider | The second build. Required. |
 | `PRIVATE_KEY` | the job key | POSTER on the pool, gas only. |
-| `REVSHARE_REQUIRE_APPROVAL` | `true` | Wait for `approve` before posting. |
+| `REVSHARE_REQUIRE_APPROVAL` | `false` | Posts by itself. `true`: wait for `approve` before posting. |
 | `REVSHARE_PUBLIC_URL` | `https://api.normies.art/revshare/files` | `<url>/<id>.json` is the `dataURI`. |
 | `REVSHARE_DIR` | `/var/lib/normies-revshare` | Where files go. |
 | `REVSHARE_GENESIS_BLOCK` | `26127870` | The first epoch's first block. |
