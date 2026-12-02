@@ -11,6 +11,9 @@ out
 .pnp.*
 lcov.info
 
+# Safe Transaction Builder batches (written by scripts, run once from the Safe)
+safe-txs/
+
 # broadcasts
 !broadcast
 broadcast/*
