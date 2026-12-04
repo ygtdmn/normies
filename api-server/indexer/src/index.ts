@@ -320,7 +320,6 @@ ponder.on("Normies:Transfer", async ({ event, context }) => {
       tokenId,
       {
         actionPoints: 0n,
-        customized: false,
         delegate: ZERO_ADDRESS,
         delegateSetBy: ZERO_ADDRESS,
         latestTransformBitmap: null,
@@ -481,7 +480,7 @@ ponder.on("NormiesCanvas:PixelsTransformed", async ({ event, context }) => {
   await upsertCanvasState(
     context,
     tokenId,
-    { customized: true, latestTransformBitmap: bitmap, lockedPixels: Number(changeCount) },
+    { latestTransformBitmap: bitmap, lockedPixels: Number(changeCount) },
     eventMeta(event),
   );
 });
@@ -523,7 +522,7 @@ ponder.on("NormiesCanvasStorageV2:setup", async ({ context }) => {
     await upsertCanvasState(
       context,
       tokenId,
-      { customized: true, latestTransformBitmap: bitmap, lockedPixels: w.changeCount },
+      { latestTransformBitmap: bitmap, lockedPixels: w.changeCount },
       meta,
     );
   }
