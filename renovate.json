@@ -1,8 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Weekly dependency PRs: each is reviewed and merged by hand, and merging to main deploys.",
+  "description": "Weekly dependency PRs: minor and patch updates of packages at 1.0 or later merge themselves once every check passes (Renovate merges them; GitHub's own auto-merge needs Pro on a private repo); majors, 0.x packages and digests are reviewed and merged by hand. Merging to main deploys.",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    ":automergeStableNonMajor"
   ],
   "enabledManagers": [
     "npm",
@@ -18,6 +19,7 @@
   ],
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
+  "platformAutomerge": false,
   "labels": [
     "dependencies"
   ],
