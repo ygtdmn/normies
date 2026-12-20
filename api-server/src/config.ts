@@ -25,6 +25,11 @@ export const ZOMBIE_RENDERER_ADDRESS = process.env.ZOMBIE_RENDERER_ADDRESS as `0
 export const ZOMBIE_ENABLED = !!(ZOMBIE_ADDRESS && ZOMBIE_STORAGE_ADDRESS);
 export const LEGENDARY_CANVAS_ADDRESS = process.env.LEGENDARY_CANVAS_ADDRESS as `0x${string}` | undefined;
 export const LEGENDARY_CANVAS_ENABLED = !!LEGENDARY_CANVAS_ADDRESS;
+// ERC-8048 metadata contract (NormiesAgentMetadata). Set it once NormiesRenderer8048 is the live renderer, so
+// /normie/:id/metadata names it like tokenURI does. Unset = the field is left out, as before.
+export const METADATA_CONTRACT_ADDRESS = (process.env.METADATA_CONTRACT_ADDRESS || undefined) as
+    | `0x${string}`
+    | undefined;
 
 // Pixel Market stack (set all three to enable /pixels, /market and grid-aware canvas status).
 // Pixel balances live in NormiesCanvasStorageV2 next to the overlays.
