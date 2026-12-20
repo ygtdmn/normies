@@ -46,6 +46,23 @@ export const REVSHARE_LEDGER_START_BLOCK = BigInt(process.env.REVSHARE_LEDGER_ST
 // data comes from the indexer, which reads the storage under PONDER_ARENA_V3_STORAGE_ADDRESS.
 export const ARENA_STORAGE_ADDRESS = process.env.ARENA_STORAGE_ADDRESS as `0x${string}` | undefined;
 export const ARENA_ENABLED = !!ARENA_STORAGE_ADDRESS;
+
+// On-chain personas (NormiesPersona). PERSONA_SOURCE picks what /agents/* serve:
+//   local  (default) the TypeScript generator in lib/persona.ts, as before;
+//   shadow serve local, compare with the chain in the background and log any mismatch;
+//   chain  serve the chain's persona, falling back to local when the RPC call fails.
+// shadow and chain need PERSONA_ADDRESS; without it they act as local.
+export type PersonaSource = "local" | "shadow" | "chain";
+export const PERSONA_ADDRESS = (process.env.PERSONA_ADDRESS || undefined) as `0x${string}` | undefined;
+const requestedPersonaSource = (process.env.PERSONA_SOURCE ?? "local").toLowerCase();
+if (!["local", "shadow", "chain"].includes(requestedPersonaSource)) {
+    throw new Error(`PERSONA_SOURCE must be local, shadow or chain (got "${process.env.PERSONA_SOURCE}")`);
+}
+if (requestedPersonaSource !== "local" && !PERSONA_ADDRESS) {
+    console.warn(`PERSONA_SOURCE=${requestedPersonaSource} needs PERSONA_ADDRESS; serving local personas`);
+}
+export const PERSONA_SOURCE: PersonaSource = PERSONA_ADDRESS ? (requestedPersonaSource as PersonaSource) : "local";
+
 export const MARKET_CACHE_TTL_MS = Number(process.env.MARKET_CACHE_TTL_MS ?? 10_000); // 10 seconds
 
 // Cache settings

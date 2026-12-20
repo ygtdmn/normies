@@ -1718,4 +1718,41 @@ app.get("/agent/:agentId", async (c) => {
   return c.json({ binding: serializeBigints(row) });
 });
 
+// ──────────────────────────────────────────────
+//  On-chain personas: override history and generator versions (empty until NormiesPersona is configured).
+// ──────────────────────────────────────────────
+
+// A token's override now (null when it never had one) and every set/clear, oldest first. Each pointer is an
+// SSTORE2 contract holding that version's abi-encoded PersonaOverride.
+app.get("/persona/overrides/:tokenId", async (c) => {
+  let tokenId: bigint;
+  try {
+    tokenId = BigInt(c.req.param("tokenId"));
+  } catch {
+    return c.json({ error: "Invalid tokenId" }, 400);
+  }
+  const { limit, offset } = parsePagination(c);
+  const [current] = await db
+    .select()
+    .from(schema.personaOverride)
+    .where(eq(schema.personaOverride.tokenId, tokenId))
+    .limit(1);
+  const events = await db
+    .select()
+    .from(schema.personaOverrideEvent)
+    .where(eq(schema.personaOverrideEvent.tokenId, tokenId))
+    .orderBy(asc(schema.personaOverrideEvent.blockNumber), asc(schema.personaOverrideEvent.id))
+    .limit(limit)
+    .offset(offset);
+  return c.json({ current: current ? serializeBigints(current) : null, events: events.map(serializeBigints) });
+});
+
+app.get("/persona/generators", async (c) => {
+  const rows = await db
+    .select()
+    .from(schema.personaGenerator)
+    .orderBy(asc(schema.personaGenerator.blockNumber), asc(schema.personaGenerator.id));
+  return c.json(rows.map(serializeBigints));
+});
+
 export default app;

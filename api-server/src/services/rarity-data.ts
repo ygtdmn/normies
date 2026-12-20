@@ -1,8 +1,7 @@
 import { hexToBytes } from "viem";
 import { countPixels, decodeTraits } from "../lib/traits.js";
-import { generatePersona } from "../lib/persona.js";
 import { parseZombieAttributes } from "./zombie-data.js";
-import { buildLivePersona } from "./persona-live.js";
+import { buildLivePersona, localIdentity } from "./persona-live.js";
 import {
     getRaritySnapshot,
     type AgentBindingData,
@@ -452,15 +451,10 @@ function buildRarityToken(token: RaritySnapshotToken, agents: ReturnType<typeof 
     };
 
     if (agent) {
-        const persona = generatePersona(
-            BigInt(tokenId),
-            { attributes: identityRecord },
-            { customized: false, level: 1, actionPoints: 0, transformationCount: 0 },
-            null,
-            [],
-        );
         rarityToken.awake = true;
-        rarityToken.agentName = persona.name;
+        // Names are sealed on chain (no override touches them) and the generators agree on every token, so the
+        // collection build stays synchronous instead of reading identityOf for every agent.
+        rarityToken.agentName = localIdentity(tokenId, identityRecord).name;
     }
 
     return rarityToken;

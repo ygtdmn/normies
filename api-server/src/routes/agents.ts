@@ -15,7 +15,8 @@ import {
     getAgentBindings,
     getAllAgentBindings,
 } from "../services/ponder-data.js";
-import { buildLivePersona, buildAgentIdentity } from "../services/persona-live.js";
+import { buildLivePersona, buildAgentIdentity, personaSourceStats } from "../services/persona-live.js";
+import { limiter } from "../middleware/rate-limit.js";
 import { searchByName, type AgentIndexEntry } from "../services/agent-search-index.js";
 import { personaToDescription } from "../lib/persona.js";
 import { agentResponseCache } from "../services/cache.js";
@@ -180,6 +181,17 @@ agents.get("/persona-preview/:tokenId", async (c) => {
             502,
         );
     }
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// /persona-source — which generator serves personas, and how shadow
+// comparisons with NormiesPersona have gone since start. Internal key only;
+// anyone else gets the same 404 as an unknown path.
+// ──────────────────────────────────────────────────────────────────────
+agents.get("/persona-source", (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!limiter.keyName(c.req.header("x-internal-secret"))) return c.json({ error: "Not found" }, 404);
+    return c.json(personaSourceStats());
 });
 
 // ──────────────────────────────────────────────────────────────────────

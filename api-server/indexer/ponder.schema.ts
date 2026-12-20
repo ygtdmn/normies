@@ -738,3 +738,46 @@ export const arenaStats = onchainTable("arena_stats", (t) => ({
   blockNumber: t.bigint().notNull(),
   timestamp: t.bigint().notNull(),
 }));
+
+// ──────────────────────────────────────────────
+//  On-chain personas (NormiesPersona)
+// ──────────────────────────────────────────────
+
+// The override each token has now (one row per token that ever had one; cleared rows keep cleared = true).
+export const personaOverride = onchainTable("persona_override", (t) => ({
+  tokenId: t.bigint().primaryKey(),
+  pointer: t.hex(), // SSTORE2 pointer holding the abi-encoded PersonaOverride; null once cleared
+  fieldMask: t.integer().notNull(),
+  cleared: t.boolean().notNull(),
+  blockNumber: t.bigint().notNull(),
+  timestamp: t.bigint().notNull(),
+  txHash: t.hex().notNull(),
+}));
+
+// Every set and clear, oldest first. Old pointers stay readable on chain, so each row is a full past version.
+export const personaOverrideEvent = onchainTable(
+  "persona_override_event",
+  (t) => ({
+    id: t.text().primaryKey(), // `${block}-${logIndex}`
+    tokenId: t.bigint().notNull(),
+    kind: t.text().notNull(), // "set" | "clear"
+    pointer: t.hex(),
+    fieldMask: t.integer().notNull(),
+    blockNumber: t.bigint().notNull(),
+    timestamp: t.bigint().notNull(),
+    txHash: t.hex().notNull(),
+  }),
+  (table) => ({
+    tokenBlockIdx: index().on(table.tokenId, table.blockNumber),
+  }),
+);
+
+// Generator versions NormiesPersona has pointed at, oldest first.
+export const personaGenerator = onchainTable("persona_generator", (t) => ({
+  id: t.text().primaryKey(), // `${block}-${logIndex}`
+  previousGenerator: t.hex().notNull(),
+  generator: t.hex().notNull(),
+  blockNumber: t.bigint().notNull(),
+  timestamp: t.bigint().notNull(),
+  txHash: t.hex().notNull(),
+}));
