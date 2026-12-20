@@ -1,5 +1,7 @@
 import type { Context } from "ponder:registry";
-import { canvasTokenState } from "ponder:schema";
+import { canvasTokenState, tokenData, zombieTokenState } from "ponder:schema";
+import { hexToBytes } from "viem";
+import { BASE_GRID, isCustomizedArt } from "./customized.js";
 
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -123,9 +125,20 @@ export async function upsertDefaultCanvasState(
     .onConflictDoNothing();
 }
 
+/** The token's 40x40 base art as indexed: the zombie art for zombies, else the decrypted original. */
+export async function baseArt(context: IndexingContext, tokenId: bigint): Promise<`0x${string}` | null> {
+  const zombie = await context.db.find(zombieTokenState, { tokenId });
+  if (zombie?.isZombie && zombie.bitmap) return zombie.bitmap;
+  const data = await context.db.find(tokenData, { tokenId });
+  return data?.rawImageData ?? null;
+}
+
+/**
+ * `customized` is never set by a handler: it is derived here from the state being written (see lib/customized.ts),
+ * so it follows the on-chain "Customized" trait. The base art is only read for a blank 40x40 canvas.
+ */
 export type CanvasStatePatch = {
   actionPoints?: bigint;
-  customized?: boolean;
   delegate?: `0x${string}`;
   delegateSetBy?: `0x${string}`;
   latestTransformBitmap?: `0x${string}` | null;
@@ -142,17 +155,30 @@ export async function upsertCanvasState(
   meta: EventMeta,
 ): Promise<void> {
   const existing = await context.db.find(canvasTokenState, { tokenId });
+  const latestTransformBitmap = values.latestTransformBitmap !== undefined
+    ? values.latestTransformBitmap
+    : existing?.latestTransformBitmap ?? null;
+  const gridSize = values.gridSize ?? existing?.gridSize ?? BASE_GRID;
+  const baseCleared = values.baseCleared ?? existing?.baseCleared ?? false;
+
+  const blankBase = baseCleared && gridSize === BASE_GRID;
+  const base = blankBase ? await baseArt(context, tokenId) : null;
+  const customized = isCustomizedArt(
+    gridSize,
+    baseCleared,
+    latestTransformBitmap ? hexToBytes(latestTransformBitmap) : null,
+    base ? hexToBytes(base) : null,
+  );
+
   const next = {
     tokenId,
     actionPoints: values.actionPoints ?? existing?.actionPoints ?? 0n,
-    customized: values.customized ?? existing?.customized ?? false,
+    customized,
     delegate: values.delegate ?? existing?.delegate ?? ZERO_ADDRESS,
     delegateSetBy: values.delegateSetBy ?? existing?.delegateSetBy ?? ZERO_ADDRESS,
-    latestTransformBitmap: values.latestTransformBitmap !== undefined
-      ? values.latestTransformBitmap
-      : existing?.latestTransformBitmap ?? null,
-    gridSize: values.gridSize ?? existing?.gridSize ?? 40,
-    baseCleared: values.baseCleared ?? existing?.baseCleared ?? false,
+    latestTransformBitmap,
+    gridSize,
+    baseCleared,
     migrated: values.migrated ?? existing?.migrated ?? false,
     lockedPixels: values.lockedPixels ?? existing?.lockedPixels ?? 0,
     blockNumber: meta.blockNumber,

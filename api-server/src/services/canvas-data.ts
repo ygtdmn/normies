@@ -104,11 +104,13 @@ const MarketABI = [
 function hydrateCanvasCaches(tokenId: number, state: IndexedCanvasState): CanvasInfo {
     const actionPoints = Number(BigInt(state.actionPoints));
     const customized = state.customized;
+    const hasOverlay = state.latestTransformBitmap != null;
     const lockedPixels = state.lockedPixels ?? 0;
     const info: CanvasInfo = {
         actionPoints,
         level: Math.floor(actionPoints / 10) + 1,
         customized,
+        hasOverlay,
         delegate: state.delegate ?? ZERO_ADDRESS,
         delegateSetBy: state.delegateSetBy ?? ZERO_ADDRESS,
         gridSize: state.gridSize ?? 40,
@@ -119,8 +121,8 @@ function hydrateCanvasCaches(tokenId: number, state: IndexedCanvasState): Canvas
     };
 
     canvasInfoCache.set(tokenId, info);
-    isTransformedCache.set(tokenId, customized);
-    if (customized && state.latestTransformBitmap) {
+    isTransformedCache.set(tokenId, hasOverlay);
+    if (state.latestTransformBitmap) {
         transformDataCache.set(tokenId, hexToBytes(state.latestTransformBitmap));
     }
 
@@ -140,7 +142,7 @@ export async function isTransformed(tokenId: number): Promise<boolean> {
     if (cached !== undefined) return cached;
 
     const state = await getCanvasState(tokenId);
-    return state.customized;
+    return state.latestTransformBitmap != null;
 }
 
 /**
@@ -149,16 +151,13 @@ export async function isTransformed(tokenId: number): Promise<boolean> {
  */
 export async function getTransformData(tokenId: number): Promise<Uint8Array> {
     const info = await getCanvasInfo(tokenId);
-    if (!CANVAS_ENABLED || !info.customized) return emptyBitmap(info.gridSize);
+    if (!CANVAS_ENABLED || !info.hasOverlay) return emptyBitmap(info.gridSize);
 
     const cached = transformDataCache.get(tokenId);
     if (cached) return fitToGrid(cached, info.gridSize);
 
     const state = await getCanvasState(tokenId);
-    if (!state.customized) return emptyBitmap(info.gridSize);
-    if (!state.latestTransformBitmap) {
-        throw new Error(`Missing transform bitmap for customized token ${tokenId}`);
-    }
+    if (!state.latestTransformBitmap) return emptyBitmap(info.gridSize);
 
     const bytes = hexToBytes(state.latestTransformBitmap);
     transformDataCache.set(tokenId, bytes);
@@ -170,6 +169,7 @@ export function emptyCanvasInfo(): CanvasInfo {
         actionPoints: 0,
         level: 1,
         customized: false,
+        hasOverlay: false,
         delegate: ZERO_ADDRESS,
         delegateSetBy: ZERO_ADDRESS,
         gridSize: 40,

@@ -2,6 +2,8 @@ import { db } from "ponder:api";
 import schema from "ponder:schema";
 import { Hono } from "hono";
 import { queryInt } from "./query.js";
+import { hexToBytes } from "viem";
+import { isCustomizedArt } from "../lib/customized.js";
 import { eq, desc, count, asc, and, gt, lt, lte, inArray } from "ponder";
 import pg from "pg";
 import pixelMarketApi from "./pixel-market.js";
@@ -254,9 +256,41 @@ function buildHistoricalOwners(
   return owners;
 }
 
+/**
+ * Grid size and blank-canvas flag per token at a block, from the canvas service events. A burn resets both on-chain
+ * (storage resetTokenState), so services from before a token's latest burn are dropped.
+ */
+function buildHistoricalCanvasServices(
+  sinks: Array<{ tokenId: bigint; kind: string; toSize: number | null; blockNumber: bigint }>,
+  transfers: Array<{ tokenId: bigint; to: string; blockNumber: bigint }>,
+): Map<bigint, { gridSize: number; baseCleared: boolean }> {
+  const lastBurn = new Map<bigint, bigint>();
+  for (const row of transfers) {
+    if (row.to.toLowerCase() !== ZERO_ADDRESS) continue;
+    const prev = lastBurn.get(row.tokenId);
+    if (prev === undefined || row.blockNumber > prev) lastBurn.set(row.tokenId, row.blockNumber);
+  }
+  const out = new Map<bigint, { gridSize: number; baseCleared: boolean }>();
+  for (const row of [...sinks].sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : 0))) {
+    const burn = lastBurn.get(row.tokenId);
+    if (burn !== undefined && row.blockNumber <= burn) continue;
+    const entry = out.get(row.tokenId) ?? { gridSize: 40, baseCleared: false };
+    if (row.kind === "enlarge" && row.toSize !== null) entry.gridSize = Math.max(entry.gridSize, row.toSize);
+    if (row.kind === "clearBase") entry.baseCleared = true;
+    out.set(row.tokenId, entry);
+  }
+  return out;
+}
+
 function buildHistoricalCanvasStates(
   blockNumber: bigint,
-  tokenRows: Array<{ tokenId: bigint; blockNumber: bigint; timestamp: bigint; txHash: `0x${string}` }>,
+  tokenRows: Array<{
+    tokenId: bigint;
+    rawImageData?: `0x${string}`;
+    blockNumber: bigint;
+    timestamp: bigint;
+    txHash: `0x${string}`;
+  }>,
   transforms: Array<{
     id: string;
     tokenId: bigint;
@@ -281,6 +315,7 @@ function buildHistoricalCanvasStates(
   // AttachedChanged event at or before `blockNumber`, its latest `newAttached`
   // replaces the V1 reveal sum (which cannot see withdrawals, deposits or spends).
   ledgerAttached: Map<bigint, { attached: bigint; blockNumber: bigint; timestamp: bigint; txHash: `0x${string}`; logIndex: number }> = new Map(),
+  services: Map<bigint, { gridSize: number; baseCleared: boolean }> = new Map(),
 ) {
   const actionPoints = new Map<bigint, bigint>();
   const actionMeta = new Map<bigint, { blockNumber: bigint; timestamp: bigint; txHash: `0x${string}`; logIndex?: number }>();
@@ -315,10 +350,21 @@ function buildHistoricalCanvasStates(
       ? transform
       : apMeta ?? row;
 
+    // Same rule as the live index and NormiesRendererV7: the art differs from the base art.
+    const service = services.get(row.tokenId);
+    const gridSize = Math.max(transform?.gridSize ?? 40, service?.gridSize ?? 40);
+    const baseCleared = service?.baseCleared ?? false;
+    const customized = isCustomizedArt(
+      gridSize,
+      baseCleared,
+      live?.transformBitmap ? hexToBytes(live.transformBitmap) : null,
+      baseCleared && row.rawImageData ? hexToBytes(row.rawImageData) : null,
+    );
+
     states.set(row.tokenId.toString(), {
       tokenId: row.tokenId.toString(),
       actionPoints: (actionPoints.get(row.tokenId) ?? 0n).toString(),
-      customized: Boolean(live),
+      customized,
       delegate: ZERO_ADDRESS,
       delegateSetBy: ZERO_ADDRESS,
       latestTransformBitmap: live?.transformBitmap ?? null,
@@ -1378,6 +1424,7 @@ async function buildHistoricalRaritySnapshot(
     zombieCommitmentRows,
     zombiePoolRows,
     legendaryCanvasEventRows,
+    sinkRows,
   ] = await Promise.all([
     db
       .select()
@@ -1410,6 +1457,10 @@ async function buildHistoricalRaritySnapshot(
       .select()
       .from(schema.legendaryCanvasTraitEvent)
       .where(lte(schema.legendaryCanvasTraitEvent.blockNumber, blockNumber)),
+    db
+      .select()
+      .from(schema.canvasSinkEvent)
+      .where(lte(schema.canvasSinkEvent.blockNumber, blockNumber)),
   ]);
 
   const ledgerRows = await db
@@ -1451,6 +1502,7 @@ async function buildHistoricalRaritySnapshot(
     transformRows,
     commitmentRows,
     ledgerAttached,
+    buildHistoricalCanvasServices(sinkRows, transferRows),
   );
   const zombieStates = buildHistoricalZombieStates(blockNumber, zombieCommitmentRows, zombiePoolRows);
   const legendaryCanvasStates = buildHistoricalLegendaryCanvasStates(legendaryCanvasEventRows);
