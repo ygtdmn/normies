@@ -2,7 +2,7 @@ import { hexToBytes } from "viem";
 import { countPixels as countBitmapPixels } from "./bitmap.js";
 
 // Trait label arrays matching NormiesTraits.sol exactly (title case)
-const TRAIT_CATEGORIES = [
+export const TRAIT_CATEGORIES = [
     {
         name: "Type",
         values: ["Human", "Cat", "Alien", "Agent"],

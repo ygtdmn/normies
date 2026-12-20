@@ -205,6 +205,23 @@ const arenaV2Contracts = {
   },
 };
 
+// OPTIONAL: NormiesPersona (on-chain agent personas). With no address it is left out and src/persona.ts registers
+// no handlers, like the Arena contracts above. Only the owner writes; every write is one of these events.
+const PersonaEvents = parseAbi([
+  "event GeneratorUpdated(address indexed previousGenerator, address indexed newGenerator)",
+  "event OverrideSet(uint256 indexed tokenId, address pointer, uint8 fieldMask)",
+  "event OverrideCleared(uint256 indexed tokenId)",
+]);
+const personaAddress = process.env.PONDER_PERSONA_ADDRESS as `0x${string}` | undefined;
+const personaContracts = {
+  NormiesPersona: {
+    abi: PersonaEvents,
+    chain: chainName,
+    address: personaAddress,
+    startBlock: Number(process.env.PONDER_PERSONA_START_BLOCK ?? startBlock),
+  },
+};
+
 const pixelMarketStartBlock = Number(
   process.env.PONDER_PIXEL_MARKET_START_BLOCK ?? startBlock,
 );
@@ -333,5 +350,6 @@ export default createConfig({
     // The casts keep the handler types when a contract is left out.
     ...(arenaV3Address ? arenaV3Contracts : ({} as typeof arenaV3Contracts)),
     ...(arenaV2Address ? arenaV2Contracts : ({} as typeof arenaV2Contracts)),
+    ...(personaAddress ? personaContracts : ({} as typeof personaContracts)),
   },
 });

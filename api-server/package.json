@@ -10,7 +10,10 @@
         "typecheck": "tsc --noEmit",
         "test": "vitest run",
         "revshare": "tsx src/revshare/cli.ts",
-        "cutover:delegations": "tsx src/cutover/migrate-delegations.ts"
+        "cutover:delegations": "tsx src/cutover/migrate-delegations.ts",
+        "persona:build-tables": "tsx scripts/persona/build-tables.ts",
+        "persona:verify-generator": "tsx scripts/persona/verify-generator.ts",
+        "persona:verify-fork": "tsx scripts/persona/verify-fork.ts"
     },
     "dependencies": {
         "@hono/node-server": "^2.1.5",
