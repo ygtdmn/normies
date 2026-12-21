@@ -21,12 +21,32 @@ interface ITransferValidatorLists {
     function validateTransfer(address caller, address from, address to, uint256 tokenId) external view;
 }
 
+interface ITacitShop {
+    struct Listing {
+        address collection;
+        uint256 tokenId;
+        address seller;
+        uint256 priceTac;
+        uint256 priceEth;
+        bytes32 tacCommit;
+        bytes32 ethCommit;
+        address payTo;
+        uint64 expiry;
+        uint256 nonce;
+    }
+
+    function allowed(address collection) external view returns (bool);
+    function listingId(Listing calldata l) external view returns (bytes32);
+    function feeOn(uint256 price) external view returns (uint256);
+    function buy(Listing calldata l, bytes calldata sig, address recipient) external payable;
+}
+
 /// A contract wallet on the buying side. transferFrom does not call it back, so it holds nothing special.
 contract TacitBuyerContract { }
 
 /// @notice Runs the Admin Safe batch in test/fixtures/tacit-shop-whitelist-safe-batch.json against the live Normies
 ///         collection and its transfer validator on a mainnet fork, then has the Tacit shop deliver Normies the way a
-///         purchase does: transferFrom(seller, buyer, id) with the shop as caller. Skipped unless FORK_RPC_URL or
+///         purchase does: transferFrom(seller, buyer, id) with the shop as caller, and runs a signed `buy` end to end. Skipped unless FORK_RPC_URL or
 ///         API_KEY_ALCHEMY is set.
 ///
 ///         FORK_RPC_URL=<mainnet rpc> forge test --match-path test/TacitShopWhitelistForkTest.t.sol -vv
@@ -42,7 +62,8 @@ contract TacitShopWhitelistForkTest is Test {
     IERC721 normies = IERC721(NORMIES);
     ITransferValidatorLists validator = ITransferValidatorLists(VALIDATOR);
     // Common test labels like "alice" are real wallets on mainnet, some with an EIP-7702 delegation, so use unique ones.
-    address seller = makeAddr("normies tacit fork test seller");
+    address seller;
+    uint256 sellerKey;
     address buyer = makeAddr("normies tacit fork test buyer");
     uint256[] ids;
 
@@ -57,6 +78,7 @@ contract TacitShopWhitelistForkTest is Test {
         }
         vm.createSelectFork(rpc);
         console.log("fork block", block.number);
+        (seller, sellerKey) = makeAddrAndKey("normies tacit fork test seller");
         assertEq(seller.code.length, 0, "test seller has code on mainnet");
 
         // Collect three live Normies into a plain wallet, each with a direct transfer from its current holder.
@@ -131,6 +153,60 @@ contract TacitShopWhitelistForkTest is Test {
         validator.validateTransfer(other, seller, buyer, ids[0]);
         vm.prank(NORMIES);
         validator.validateTransfer(TACIT_SHOP, seller, buyer, ids[0]);
+    }
+
+    /// A real Tacit purchase in public ETH: the seller signs a listing, the buyer calls `buy`, the shop delivers the
+    /// Normie and pays the seller the price less Tacit's fee. Before the batch the same purchase reverts.
+    function testFullPurchaseWithEth() public {
+        ITacitShop shop = ITacitShop(TACIT_SHOP);
+        assertTrue(shop.allowed(NORMIES), "Normies not allowed on the shop");
+        uint256 price = 0.5 ether;
+        (ITacitShop.Listing memory l, bytes memory sig) = _signedListing(ids[0], price);
+        vm.deal(buyer, price);
+
+        vm.prank(buyer);
+        vm.expectRevert();
+        shop.buy{ value: price }(l, sig, buyer);
+
+        _executeBatch();
+
+        (, bytes memory ret) =
+            NORMIES.staticcall(abi.encodeWithSignature("royaltyInfo(uint256,uint256)", ids[0], price));
+        (address royaltyReceiver, uint256 royalty) = abi.decode(ret, (address, uint256));
+        uint256 sellerBefore = seller.balance;
+        uint256 royaltyBefore = royaltyReceiver.balance;
+        uint256 fee = shop.feeOn(price);
+
+        vm.prank(buyer);
+        shop.buy{ value: price }(l, sig, buyer);
+
+        assertEq(normies.ownerOf(ids[0]), buyer, "not delivered");
+        assertEq(seller.balance - sellerBefore, price - fee, "seller proceeds");
+        // The shop pays no ERC-2981 royalty: the Normies royalty receiver gets nothing from the sale.
+        console.log("royalty Normies asks for", royalty);
+        console.log("royalty receiver got", royaltyReceiver.balance - royaltyBefore);
+        assertEq(royaltyReceiver.balance, royaltyBefore, "royalty paid");
+    }
+
+    /// A listing paid out in public to the seller (no pool commitments), good for a day, signed with the seller's key.
+    function _signedListing(
+        uint256 id,
+        uint256 priceEth
+    ) internal view returns (ITacitShop.Listing memory l, bytes memory sig) {
+        l = ITacitShop.Listing({
+            collection: NORMIES,
+            tokenId: id,
+            seller: seller,
+            priceTac: 0,
+            priceEth: priceEth,
+            tacCommit: 0,
+            ethCommit: 0,
+            payTo: seller,
+            expiry: uint64(block.timestamp + 1 days),
+            nonce: 0
+        });
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(sellerKey, ITacitShop(TACIT_SHOP).listingId(l));
+        sig = abi.encodePacked(r, s, v);
     }
 
     /// Sends every transaction in the Safe Transaction Builder file as the Admin Safe.
