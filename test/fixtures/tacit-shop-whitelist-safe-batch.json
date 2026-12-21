@@ -1,0 +1,21 @@
+{
+  "version": "1.0",
+  "chainId": "1",
+  "createdAt": 1797859200000,
+  "meta": {
+    "name": "Whitelist the Tacit shop on Normies",
+    "description": "Transfer validator 0x721C008fdff27BF06E7E123956E2Fe03B63342e3: addAccountsToList(181, 1, [0x0000000000013C24454E1172517f8aEa9856711f]). Adds the Tacit shop to list 181's operator whitelist so Tacit purchases of Normies can deliver. Undo with removeAccountsFromList(181, 1, [shop]).",
+    "txBuilderVersion": "1.18.0",
+    "createdFromSafeAddress": "0xAF8e9BDcF6463EA1f50f8f70ECF13d85a092a1Aa",
+    "createdFromOwnerAddress": ""
+  },
+  "transactions": [
+    {
+      "to": "0x721C008fdff27BF06E7E123956E2Fe03B63342e3",
+      "value": "0",
+      "data": "0x66e8304a00000000000000000000000000000000000000000000000000000000000000b50000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000013c24454e1172517f8aea9856711f",
+      "contractMethod": null,
+      "contractInputsValues": null
+    }
+  ]
+}
