@@ -73,7 +73,8 @@ async function main() {
 
     // Every token that ever had a delegate; revoked ones read back as the zero address and are dropped.
     const ids = new Set<bigint>();
-    const step = 200_000n;
+    // The RPC answers at most 10,000 blocks per eth_getLogs, both ends counted. A failed page throws: nothing is sent.
+    const step = 10_000n;
     for (let from = V1_DEPLOY_BLOCK; from <= snapshotBlock; from += step) {
         const to = from + step - 1n < snapshotBlock ? from + step - 1n : snapshotBlock;
         const logs = await client.getLogs({ address: v1, event: delegateSet, fromBlock: from, toBlock: to });

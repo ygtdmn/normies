@@ -131,11 +131,19 @@ deploy() {
   }
   # Balance candidates are safe after V1 is paused. Delegations remain mutable on V1,
   # so their script always scans the full ID range at its snapshot block.
+  # Pages of 10,000 blocks, both ends counted: anvil passes the pre-fork range on to FORK_RPC, which refuses more.
   ids_from_logs() { # <event signature> <topic index>
-    cast logs --from-block $CANVAS_V1_DEPLOY_BLOCK --to-block latest --address $CANVAS_V1 "$1" --rpc-url $RPC --json \
-      | node -e "const l=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log([...new Set(l.map(x=>BigInt(x.topics[$2]).toString()))].join(','))"
+    local head from to page pages=""
+    head=$(cast block-number --rpc-url $RPC) || return 1
+    for ((from = CANVAS_V1_DEPLOY_BLOCK; from <= head; from += 10000)); do
+      to=$((from + 9999 < head ? from + 9999 : head))
+      page=$(cast logs --from-block $from --to-block $to --address $CANVAS_V1 "$1" --rpc-url $RPC --json) \
+        || { echo "eth_getLogs failed for blocks $from to $to" >&2; return 1; }
+      pages+=$page$'\n'
+    done
+    node -e "const l=require('fs').readFileSync(0,'utf8').trim().split('\n').flatMap(p=>JSON.parse(p));console.log([...new Set(l.map(x=>BigInt(x.topics[$2]).toString()))].join(','))" <<< "$pages"
   }
-  AP_IDS=$(ids_from_logs "BurnRevealed(uint256,address,uint256,uint256,bool)" 3)
+  AP_IDS=$(ids_from_logs "BurnRevealed(uint256,address,uint256,uint256,bool)" 3) || { echo "could not read the BurnRevealed ids" >&2; exit 1; }
   migrate_script MigrateLegacy.s.sol "$STORAGE_V2" "migrationFinalized()(bool)" CANVAS_STORAGE_V2_ADDRESS=$STORAGE_V2 TOKEN_IDS="$AP_IDS"
   # Delegations: the TypeScript migration reads V1's DelegateSet events and seals the copy in one transaction.
   (cd "$ROOT/api-server" && env RPC_URL=$RPC CHAIN_ID=31337 CANVAS_STORAGE_V2_ADDRESS=$STORAGE_V2 CANVAS_V1_DEPLOY_BLOCK=$CANVAS_V1_DEPLOY_BLOCK FROM=$ANVIL0 pnpm --silent cutover:delegations >> "$STATE/deploy.log" 2>&1) \

@@ -59,6 +59,8 @@ contract HandoffOwnership is Script {
     uint256 internal constant DEPLOYER_RESCUE_LOCK = 1;
     uint256 public constant MIN_ADMIN_THRESHOLD = 3;
     uint256 public constant MIN_THRESHOLD = 2;
+    /// @dev Most blocks one eth_getLogs may cover, both ends counted: the RPC refuses more.
+    uint256 public constant LOG_RANGE = 10_000;
 
     struct Stack {
         NormiesCanvasStorageV2 storageV2;
@@ -374,7 +376,7 @@ contract HandoffOwnership is Script {
     }
 
     /// @dev Every role, mover and writer event on the four role contracts since `fromBlock`, in chain order per
-    ///      contract. The RPC must serve eth_getLogs over that range.
+    ///      contract. Read in pages of LOG_RANGE blocks; a page the RPC refuses reverts the run.
     function _roleLogs(Stack memory s, uint256 fromBlock) internal returns (VmSafe.Log[] memory out) {
         address[6] memory targets = [
             address(s.storageV2),
@@ -392,17 +394,26 @@ contract HandoffOwnership is Script {
             OwnableRoles.RolesUpdated.selector,
             OwnableRoles.RolesUpdated.selector
         ];
-        VmSafe.EthGetLogs[][6] memory found;
+        // Without this a DEPLOY_BLOCK past the head would read no page at all.
+        require(fromBlock <= block.number, "DEPLOY_BLOCK is after the latest block");
+        uint256 pages = (block.number - fromBlock) / LOG_RANGE + 1;
+        VmSafe.EthGetLogs[][] memory found = new VmSafe.EthGetLogs[][](6 * pages);
         uint256 total;
         for (uint256 i; i < 6; ++i) {
             bytes32[] memory topics = new bytes32[](1);
             topics[0] = sigs[i];
-            found[i] = vm.eth_getLogs(fromBlock, block.number, targets[i], topics);
-            total += found[i].length;
+            for (uint256 p; p < pages; ++p) {
+                uint256 from = fromBlock + p * LOG_RANGE;
+                uint256 to = from + LOG_RANGE - 1;
+                if (to > block.number) to = block.number;
+                VmSafe.EthGetLogs[] memory page = vm.eth_getLogs(from, to, targets[i], topics);
+                found[i * pages + p] = page;
+                total += page.length;
+            }
         }
         out = new VmSafe.Log[](total);
         uint256 n;
-        for (uint256 i; i < 6; ++i) {
+        for (uint256 i; i < found.length; ++i) {
             for (uint256 j; j < found[i].length; ++j) {
                 out[n++] = VmSafe.Log(found[i][j].topics, found[i][j].data, found[i][j].emitter);
             }

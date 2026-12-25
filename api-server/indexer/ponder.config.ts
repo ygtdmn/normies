@@ -214,6 +214,9 @@ export default createConfig({
     [chainName]: {
       id: chainId,
       rpc: http(requiredEnv("PONDER_RPC_URL")),
+      // Alchemy answers eth_getLogs for at most 10,000 blocks, both ends counted. Ponder asks for
+      // from..from + range - 1.
+      ethGetLogsBlockRange: 10_000,
     },
   },
   contracts: {
