@@ -4,8 +4,8 @@
     "version": "1.0.0",
     "dependencies": {
         "@manifoldxyz/creator-core-solidity": "^3.0.0",
-        "@openzeppelin/contracts": "4.9.2",
-        "@openzeppelin/contracts-upgradeable": "4.9.2",
+        "@openzeppelin/contracts": "4.9.6",
+        "@openzeppelin/contracts-upgradeable": "4.9.6",
         "ethfs": "holic/ethfs",
         "solady": "^0.1.26",
         "@limitbreak/creator-token-standards": "^5.0.0",
