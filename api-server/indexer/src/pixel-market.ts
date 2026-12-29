@@ -14,7 +14,7 @@ import {
   tokenData,
   zombieTokenState,
 } from "ponder:schema";
-import { hexToBytes, parseAbi } from "viem";
+import { hexToBytes, parseAbi, size } from "viem";
 import {
   ZERO_ADDRESS,
   bytesForGrid,
@@ -39,9 +39,6 @@ const SOURCES = ["wallet", "attached"] as const;
 
 const commitPixelCountsABI = parseAbi([
   "function commitPixelCounts(uint256 commitId) view returns (uint256[])",
-]);
-const getTransformedImageDataABI = parseAbi([
-  "function getTransformedImageData(uint256 tokenId) view returns (bytes)",
 ]);
 
 function reasonName(reason: number): string {
@@ -327,16 +324,35 @@ function transformRowId(txHash: `0x${string}`, tokenId: bigint): string {
   return `${txHash}-${tokenId}`;
 }
 
+// The same waits Ponder gives an empty readContract answer; it does not retry getCode.
+const OVERLAY_READ_RETRIES = 9;
+const OVERLAY_READ_RETRY_MS = 125;
+
+/**
+ * The bitmap one storage write stored, read from the SSTORE2 contract its event names. That code never changes, so
+ * each row holds exactly what its own write stored.
+ */
+async function readOverlay(
+  context: IndexingContext,
+  pointer: `0x${string}`,
+  length: bigint,
+): Promise<`0x${string}`> {
+  for (let attempt = 0; ; attempt++) {
+    const code = await context.client.getCode({ address: pointer });
+    // SSTORE2 puts one STOP byte in front of the data.
+    if (code && size(code) === Number(length) + 1) return `0x${code.slice(4)}`;
+    if (attempt === OVERLAY_READ_RETRIES) {
+      throw new Error(`Overlay ${pointer}: expected ${length} bytes plus one, got ${code ? size(code) : 0}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, OVERLAY_READ_RETRY_MS * 2 ** attempt));
+  }
+}
+
 ponder.on("NormiesCanvasStorageV2:TransformedImageDataSet", async ({ event, context }) => {
-  const { tokenId } = event.args;
+  const { tokenId, pointer, length } = event.args;
   const meta = eventMeta(event);
 
-  const bitmap = (await context.client.readContract({
-    address: event.log.address,
-    abi: getTransformedImageDataABI,
-    functionName: "getTransformedImageData",
-    args: [tokenId],
-  })) as `0x${string}`;
+  const bitmap = await readOverlay(context, pointer, length);
   const bytes = hexToBytes(bitmap);
   const gridSize = gridSizeFromLength(bytes.length);
   const locked = countPixels(bytes, gridSize);
