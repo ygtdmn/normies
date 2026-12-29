@@ -590,7 +590,7 @@ Historical routes omit OpenSea listings and floor price because those are curren
   - Cache: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
 
 - `POST /rarity/normie/{id}/refresh`
-  - Forces the live rarity collection cache to reload, then returns the same detail shape as `/rarity/normie/{id}`.
+  - Reloads the live rarity collection when it is more than 10 seconds old, then returns the same detail shape as `/rarity/normie/{id}`.
   - Cache: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
 
 - `GET /rarity/normie/{id}/persona`
