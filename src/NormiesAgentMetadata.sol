@@ -42,12 +42,15 @@ contract NormiesAgentMetadata is IERC8048Metadata {
 
     error ZeroAddress();
     error InvalidApiBase();
+    error InvalidPersona(address persona);
     error InvalidTokenId(uint256 tokenId);
 
     constructor(address token_, INormiesPersonaIdentity persona_, string memory apiBase_) {
         if (token_ == address(0)) revert ZeroAddress();
         bytes memory base = bytes(apiBase_);
         if (base.length == 0 || base[base.length - 1] == "/") revert InvalidApiBase();
+        // There is no setter: a persona that cannot name Normie #0 is a wrong address, so the deploy fails here.
+        if (address(persona_) != address(0) && !_namesNormies(persona_)) revert InvalidPersona(address(persona_));
         token = token_;
         persona = persona_;
         apiBase = apiBase_;
@@ -147,6 +150,15 @@ contract NormiesAgentMetadata is IERC8048Metadata {
                 "\"}\n```\n"
             )
         );
+    }
+
+    function _namesNormies(INormiesPersonaIdentity persona_) internal view returns (bool) {
+        if (address(persona_).code.length == 0) return false;
+        try persona_.identityOf(0) returns (string memory name, string memory) {
+            return bytes(name).length != 0;
+        } catch {
+            return false;
+        }
     }
 
     function _identity(uint256 tokenId) internal view returns (bool, string memory, string memory) {
