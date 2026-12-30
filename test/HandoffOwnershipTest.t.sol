@@ -74,7 +74,7 @@ contract HandoffOwnershipTest is PixelMarketBase {
         return HandoffOwnership.Stack(storageV2, canvas, market, renderer, pool, splitter, address(0));
     }
 
-    function _logs() internal returns (VmSafe.Log[] memory) {
+    function _logs() internal view returns (VmSafe.Log[] memory) {
         return vm.getRecordedLogs();
     }
 

@@ -1,0 +1,41 @@
+# The whole Solidity project: format and lint, src/ without a single compiler warning, the full build, and every test
+# outside the Arena's own (arena.yml runs those).
+name: Contracts
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/contracts.yml"
+      - "foundry.toml"
+      - "remappings.txt"
+      - "package.json"
+      - "bun.lockb"
+      - ".solhint.json"
+      - "src/**"
+      - "script/**"
+      - "test/**"
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      # On its own: solc stops at 256 warnings a run, and the dependencies of scripts and tests use most of them.
+      - run: forge build src --deny warnings
+        env:
+          FOUNDRY_LINT_LINT_ON_BUILD: false
+      - run: forge build
+      # Fork tests skip without an RPC key. The default invariant depth takes minutes; this takes seconds.
+      - run: forge test --no-match-path 'test/{arena,audit/arena}/**' -vv
+        env:
+          FOUNDRY_INVARIANT_RUNS: 64
+          FOUNDRY_INVARIANT_DEPTH: 256

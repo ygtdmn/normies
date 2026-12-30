@@ -7,7 +7,6 @@ import { NormiesRendererV6 } from "../src/NormiesRendererV6.sol";
 import { INormiesCanvasV2 } from "../src/interfaces/INormiesCanvasV2.sol";
 import { INormiesZombie } from "../src/interfaces/INormiesZombie.sol";
 import { INormiesStorage } from "../src/interfaces/INormiesStorage.sol";
-import { INormiesCanvasStorage } from "../src/interfaces/INormiesCanvasStorage.sol";
 import { INormiesCanvasStorageV2 } from "../src/interfaces/INormiesCanvasStorageV2.sol";
 
 contract NormiesRendererV6Test is PixelMarketBase {
