@@ -53,27 +53,24 @@ export function subscribeListingEvents(listener: (event: ListingEvent) => void):
 
 export function refreshListingsSoon(): void {
     startListingSync();
-    void refreshListings(false);
+    void refreshListings();
 }
 
 function startListingSync(): void {
     if (started) return;
     started = true;
-    void refreshListings(true);
+    void refreshListings();
     setInterval(() => {
-        void refreshListings(false);
+        void refreshListings();
     }, RARITY_LISTINGS_REFRESH_MS).unref();
 }
 
-async function refreshListings(initial: boolean): Promise<void> {
+async function refreshListings(): Promise<void> {
     if (refreshPromise) return refreshPromise;
 
     refreshPromise = (async () => {
         try {
-            if (!OPENSEA_API_KEY) {
-                lastFetch = Date.now();
-                return;
-            }
+            if (!OPENSEA_API_KEY) return;
 
             const fresh = await fetchAllOpenSeaListings();
 
@@ -83,12 +80,10 @@ async function refreshListings(initial: boolean): Promise<void> {
             // /rarity/*, prices would disappear site-wide for up to ~2 minutes
             // before the next poll restores them. Treat empty-while-populated as a
             // transient miss and keep the previous snapshot.
-            if (fresh.size === 0 && listings.size > 0) {
-                lastFetch = Date.now();
-                return;
-            }
+            if (fresh.size === 0 && listings.size > 0) return;
 
-            if (initial && listings.size === 0) {
+            // The first listings to arrive are the starting point, not news.
+            if (listings.size === 0) {
                 for (const [tokenId, listing] of fresh) listings.set(tokenId, listing);
                 lastFetch = Date.now();
                 return;
@@ -124,8 +119,9 @@ async function refreshListings(initial: boolean): Promise<void> {
             }
 
             lastFetch = Date.now();
-        } catch {
-            lastFetch = Date.now();
+        } catch (err) {
+            // The listings stay as they were; `lastFetch` says how old they are.
+            console.error("[ERROR] OpenSea listings:", err);
         }
     })();
 
@@ -195,6 +191,8 @@ function parseOpenSeaListing(order: unknown): RarityListing | null {
     const priceWei = priceObj?.value ?? record.current_price ?? "0";
     const decimals = Number(priceObj?.decimals ?? 18);
     const currency = String(priceObj?.currency ?? "ETH");
+    // Prices are compared and shown in ETH; a listing in another currency has no such price.
+    if (currency !== "ETH" && currency !== "WETH") return null;
     const priceEth = Number.parseFloat(String(priceWei)) / 10 ** decimals;
     if (!Number.isFinite(priceEth)) return null;
 

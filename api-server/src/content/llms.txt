@@ -593,7 +593,7 @@ Historical routes omit OpenSea listings and floor price because those are curren
 
 - `GET /rarity/normies`
   - Paginated live rarity list with rank, score, attributes, listing data, fair value, underpriced flag, burn count, and awakened-agent metadata.
-  - Query: `page`, `limit` 1-100, `sort=rank|id|score|level|action_points|pixel_count|price|awake_registered`, `order=asc|desc`, `search`, `listed=1`, `underpriced=1`, `the100=1`, `awake=1`, `px_tier=low,mid,high`, `wallet_ids`, `trait_*` filters.
+  - Query: `page`, `limit` 1-100, `sort=rank|id|score|level|action_points|pixel_count|price|awake_registered`, `order=asc|desc`, `search`, `listed=1`, `underpriced=1`, `the100=1`, `awake=1`, `px_tier=low,mid,high`, `wallet_ids`, `trait_*` filters (at most 40). Sorted by `price` or `awake_registered`, Normies without a listing or an agent come last in both orders.
   - Cache: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
 
 - `GET /rarity/normie/{id}`
@@ -647,7 +647,8 @@ Historical routes omit OpenSea listings and floor price because those are curren
   - Cache: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
 
 - `GET /rarity/listings/stream`
-  - Server-Sent Events for listing changes: `listed`, `sold`, `cancelled`.
+  - Server-Sent Events for listing changes: `listed`, `sold`, `cancelled`. Only listings priced in ETH or WETH count.
+  - Up to 5 open streams per address (429 above that; 503 when the server has none free). Wait for `Retry-After` before connecting again.
   - Cache: `no-store`
 
 - `GET /rarity/legendary`

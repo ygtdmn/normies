@@ -808,7 +808,7 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/rarity/normies</span><span class="response-type">application/json</span>
             <p class="desc">Paginated live rarity list with rank, score, attributes, listing data, fair value, underpriced flag, burn count, and awakened-agent metadata.</p>
-            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100, <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
+            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100, <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters (at most 40). Sorted by <code>price</code> or <code>awake_registered</code>, Normies without a listing or an agent come last in both orders. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
         </div>
 
         <div class="endpoint">
@@ -885,7 +885,7 @@
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/rarity/listings/stream</span><span class="response-type">text/event-stream</span>
-            <p class="desc">Server-Sent Events for listing changes: <code>listed</code>, <code>sold</code>, and <code>cancelled</code>.</p>
+            <p class="desc">Server-Sent Events for listing changes: <code>listed</code>, <code>sold</code>, and <code>cancelled</code>. Only listings priced in ETH or WETH count. Up to 5 open streams per address (<code>429</code> above that; <code>503</code> when the server has none free). Wait for <code>Retry-After</code> before connecting again.</p>
             <p class="meta">Cache: <code>no-store</code></p>
         </div>
 
