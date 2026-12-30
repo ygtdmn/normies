@@ -812,7 +812,7 @@
 
         <div class="endpoint">
             <span class="method">POST</span><span class="path">/rarity/normie/:id/refresh</span><span class="response-type">application/json</span>
-            <p class="desc">Forces the live rarity collection cache to reload, then returns the same detail shape as <code>/rarity/normie/:id</code>.</p>
+            <p class="desc">Reloads the live rarity collection when it is more than 10 seconds old, then returns the same detail shape as <code>/rarity/normie/:id</code>.</p>
             <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
         </div>
 

@@ -14,6 +14,11 @@ import { NORMIES_ADDRESS, RARITY_CACHE_TTL_MS } from "../config.js";
 
 const TOTAL_SUPPLY = 10_000;
 const HISTORICAL_RARITY_CACHE_MAX = 32;
+/** An expired collection is still served while the next one builds, up to this age. Kept short: Vercel may pause that
+ *  build once the request that started it is answered. */
+const COLLECTION_MAX_STALE_MS = 2 * 60_000;
+/** A requested refresh rebuilds a collection at least this old; a younger one is the answer. */
+const REFRESH_MIN_AGE_MS = 10_000;
 const OPENSEA_ITEM_URL = `https://opensea.io/item/ethereum/${NORMIES_ADDRESS.toLowerCase()}`;
 
 const THE100 = new Set([
@@ -94,18 +99,32 @@ export interface CollectionSnapshot {
     agentTotal: number;
 }
 
-let collectionCache: { value: CollectionSnapshot; expiresAt: number } | null = null;
+let collectionCache: CollectionSnapshot | null = null;
+let collectionBuild: Promise<CollectionSnapshot> | null = null;
 const historicalCollectionCache = new Map<string, { value: CollectionSnapshot; expiresAt: number }>();
 
-export async function getRarityCollection(force = false): Promise<CollectionSnapshot> {
-    if (!force && collectionCache && collectionCache.expiresAt > Date.now()) {
-        return collectionCache.value;
-    }
+function collectionAge(): number {
+    return collectionCache ? Date.now() - collectionCache.updatedAt : Infinity;
+}
 
-    const snapshot = await getRaritySnapshot(NORMIES_ADDRESS);
-    const value = buildCollectionFromSnapshot(snapshot);
-    collectionCache = { value, expiresAt: Date.now() + RARITY_CACHE_TTL_MS };
-    return value;
+/** One build at a time: anyone who needs a newer collection while one is being built gets that build. */
+function buildCollection(): Promise<CollectionSnapshot> {
+    collectionBuild ??= getRaritySnapshot(NORMIES_ADDRESS)
+        .then((snapshot) => (collectionCache = buildCollectionFromSnapshot(snapshot)))
+        .finally(() => {
+            collectionBuild = null;
+        });
+    return collectionBuild;
+}
+
+export async function getRarityCollection(): Promise<CollectionSnapshot> {
+    const age = collectionAge();
+    if (collectionCache && age < RARITY_CACHE_TTL_MS) return collectionCache;
+
+    if (!collectionCache || age >= COLLECTION_MAX_STALE_MS) return buildCollection();
+    // Nobody waits for this build: a failure is logged here and the next request starts another.
+    if (!collectionBuild) buildCollection().catch((err) => console.error("[ERROR] rarity collection refresh:", err));
+    return collectionCache;
 }
 
 export async function getHistoricalRarityCollection(blockNumber: bigint, force = false): Promise<CollectionSnapshot> {
@@ -284,7 +303,7 @@ export async function getHistoricalRarityNormie(blockNumber: bigint, tokenId: nu
 }
 
 export async function refreshRarityNormie(tokenId: number) {
-    await getRarityCollection(true);
+    if (collectionAge() >= REFRESH_MIN_AGE_MS) await buildCollection();
     return getRarityNormie(tokenId);
 }
 
