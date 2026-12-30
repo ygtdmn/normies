@@ -135,7 +135,6 @@ function blankStats(meta: Meta): StatsRow {
   };
 }
 
-/** Read a round (or a blank one), apply `patch`, write it back. Returns the row as written. */
 /** Largest number the round columns hold. */
 const MAX_ROUND = 2_147_483_647n;
 
@@ -149,6 +148,7 @@ function sponsoredRound(raw: bigint): number | undefined {
   return undefined;
 }
 
+/** Read a round (or a blank one), apply `patch`, write it back. Returns the row as written. */
 async function patchRound(
   context: IndexingContext,
   round: number,
