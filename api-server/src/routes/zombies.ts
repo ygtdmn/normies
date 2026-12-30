@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { isAddress, parseTokenId, queryInt } from "../lib/validation.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { renderSvg } from "../lib/svg.js";
-import { svgToPng } from "../lib/png.js";
+import { renderPng } from "../lib/png.js";
 import {
     getZombieAttributes,
     getZombieBitmap,
@@ -68,8 +68,7 @@ zombies.get("/token/:id/image.png", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
 
-    const svg = renderSvg(await getZombieBitmap(result.tokenId));
-    const png = svgToPng(svg);
+    const png = renderPng(await getZombieBitmap(result.tokenId));
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 

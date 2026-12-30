@@ -3,7 +3,7 @@ import { hexToBytes } from "viem";
 import { isAddress, parseTokenId, queryInt } from "../lib/validation.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { renderSvg } from "../lib/svg.js";
-import { svgToPng } from "../lib/png.js";
+import { renderPng } from "../lib/png.js";
 import { countPixels } from "../lib/traits.js";
 import { composite, emptyBitmap, fitToGrid } from "../lib/bitmap.js";
 import { getImageData } from "../services/token-data.js";
@@ -173,8 +173,7 @@ history.get("/burned/:tokenId/image.png", async (c) => {
     const result = parseTokenId(c.req.param("tokenId"));
     if ("error" in result) return c.json({ error: result.error }, 400);
     const imageData = await getImageData(result.tokenId);
-    const svg = renderSvg(imageData);
-    const png = svgToPng(svg);
+    const png = renderPng(imageData);
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
@@ -286,8 +285,7 @@ history.get("/normie/:id/version/:version/image.png", async (c) => {
         return c.json({ error: "Transform bitmap not available for this version" }, 404);
     }
 
-    const svg = renderSvg(await compositeVersion(result.tokenId, transform));
-    const png = svgToPng(svg);
+    const png = renderPng(await compositeVersion(result.tokenId, transform));
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
