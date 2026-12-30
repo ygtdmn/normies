@@ -142,7 +142,8 @@
             <strong>Paging:</strong> Most lists take <code>limit</code> and <code>offset</code>. Unless an
             endpoint says otherwise, <code>limit</code> is 1-100 and 50 when left out, and a larger one
             gives 100 rows: ask for the next page with <code>offset</code> until a page comes back
-            shorter than its limit.
+            shorter than its limit. <code>/rarity/normies</code>, also at a past block, takes
+            <code>page</code> (from 1) instead of <code>offset</code>, and its <code>limit</code> is 60 when left out.
         </div>
 
         <div class="note">
@@ -800,7 +801,7 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/rarity/normies</span><span class="response-type">application/json</span>
             <p class="desc">Paginated live rarity list with rank, score, attributes, listing data, fair value, underpriced flag, burn count, and awakened-agent metadata.</p>
-            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100 (default 60), <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
+            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100, <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
         </div>
 
         <div class="endpoint">

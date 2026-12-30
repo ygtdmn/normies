@@ -62,7 +62,7 @@ Server-side cache defaults:
 
 ## Paging
 
-Most lists take `limit` and `offset`. Unless an endpoint says otherwise, `limit` is 1-100 and 50 when left out, and a larger one gives 100 rows: ask for the next page with `offset` until a page comes back shorter than its limit.
+Most lists take `limit` and `offset`. Unless an endpoint says otherwise, `limit` is 1-100 and 50 when left out, and a larger one gives 100 rows: ask for the next page with `offset` until a page comes back shorter than its limit. `/rarity/normies`, also at a past block, takes `page` (from 1) instead of `offset`, and its `limit` is 60 when left out.
 
 ## Core Endpoints
 
@@ -589,7 +589,7 @@ Historical routes omit OpenSea listings and floor price because those are curren
 
 - `GET /rarity/normies`
   - Paginated live rarity list with rank, score, attributes, listing data, fair value, underpriced flag, burn count, and awakened-agent metadata.
-  - Query: `page`, `limit` 1-100 (default 60), `sort=rank|id|score|level|action_points|pixel_count|price|awake_registered`, `order=asc|desc`, `search`, `listed=1`, `underpriced=1`, `the100=1`, `awake=1`, `px_tier=low,mid,high`, `wallet_ids`, `trait_*` filters.
+  - Query: `page`, `limit` 1-100, `sort=rank|id|score|level|action_points|pixel_count|price|awake_registered`, `order=asc|desc`, `search`, `listed=1`, `underpriced=1`, `the100=1`, `awake=1`, `px_tier=low,mid,high`, `wallet_ids`, `trait_*` filters.
   - Cache: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
 
 - `GET /rarity/normie/{id}`
