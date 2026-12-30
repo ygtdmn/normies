@@ -127,7 +127,8 @@ start_anvil() {
   if cast block-number --rpc-url $RPC > /dev/null 2>&1 || ss -ltn 2>/dev/null | grep -q ":$PORT "; then
     echo "port $PORT is already in use; run $0 down first" >&2; exit 1
   fi
-  local fork_block=${FORK_BLOCK:-$(cast block-number --rpc-url "$FORK_RPC")}
+  local fork_block=${FORK_BLOCK:-}
+  [ -n "$fork_block" ] || fork_block=$(cast block-number --rpc-url "$FORK_RPC")
   # Detached with every stream redirected, so nothing keeps this script's output open after it exits.
   (cd "$STATE" && exec nohup anvil --fork-url "$FORK_RPC" --fork-block-number "$fork_block" --chain-id 31337 \
     --auto-impersonate --port $PORT --slots-in-an-epoch 1 > anvil.log 2>&1 < /dev/null &) > /dev/null 2>&1

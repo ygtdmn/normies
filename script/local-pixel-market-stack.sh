@@ -89,7 +89,8 @@ start_anvil() {
   : "${FORK_RPC:?set FORK_RPC to a mainnet RPC URL}"
   if [ -n "${FRESH_FORK:-}" ] || [ ! -f "$STATE/fork-block" ]; then
     # A little behind the tip, so the block is final and the same for everyone who reuses it.
-    echo $(( $(cast block-number --rpc-url "$FORK_RPC") - 20 )) > "$STATE/fork-block"
+    local head; head=$(cast block-number --rpc-url "$FORK_RPC")
+    echo $((head - 20)) > "$STATE/fork-block"
   fi
   FORK_BLOCK=$(cat "$STATE/fork-block")
   (cd "$STATE" && nohup anvil --fork-url "$FORK_RPC" --fork-block-number "$FORK_BLOCK" --chain-id 31337 --auto-impersonate --port 8545 --block-time $BLOCK_TIME --max-persisted-states 1024 --no-rate-limit > anvil.log 2>&1 &)
