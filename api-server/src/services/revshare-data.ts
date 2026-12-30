@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LRUCache } from "lru-cache";
 import { parseAbi } from "viem";
 import {
     CANVAS_STORAGE_V2_ADDRESS,
@@ -149,10 +150,12 @@ export async function getLiveScores(): Promise<LiveScores> {
     return liveInFlight;
 }
 
-/** A fetched epoch file, or null when it is not published, kept for `until` (ms). */
-const epochFiles = new Map<string, { file: EpochFile | null; until: number }>();
+/** Fetched epoch files by epoch id; `file` is null when it is not published. */
+const epochFiles = new LRUCache<string, { file: EpochFile | null }>({ max: 500 });
 const FOUND_TTL_MS = 10 * 60_000;
 const MISSING_TTL_MS = 60_000;
+
+const isEpochFile = (data: EpochFile | null, epochId: string) => data?.epochId === epochId && Array.isArray(data.leaves);
 
 /**
  * An epoch's payout table. A local file in REVSHARE_DIR wins (a dev machine); otherwise it is read from the job's
@@ -160,25 +163,26 @@ const MISSING_TTL_MS = 60_000;
  * it publicly, which is the epoch's on-chain dataURI. Callers still compare its root with the indexed epoch.
  */
 export async function loadEpochFile(epochId: string): Promise<EpochFile | null> {
-    if (!/^\d+$/.test(epochId)) return null;
+    if (!/^\d{1,9}$/.test(epochId)) return null;
     const path = join(REVSHARE_DIR, "epochs", `${epochId}.json`);
     if (existsSync(path)) {
         try {
-            return JSON.parse(readFileSync(path, "utf8")) as EpochFile;
+            const parsed = JSON.parse(readFileSync(path, "utf8")) as EpochFile;
+            return isEpochFile(parsed, epochId) ? parsed : null;
         } catch {
             return null;
         }
     }
     const cached = epochFiles.get(epochId);
-    if (cached && cached.until > Date.now()) return cached.file;
+    if (cached) return cached.file;
     let file: EpochFile | null = null;
     try {
         const parsed = await ponderFetch<EpochFile>(`/revshare-epochs/${epochId}.json`);
-        if (parsed.epochId === epochId && Array.isArray(parsed.leaves)) file = parsed;
+        if (isEpochFile(parsed, epochId)) file = parsed;
     } catch {
         // Not there (404) or unreachable right now: treated as not published, retried after the short TTL.
     }
-    epochFiles.set(epochId, { file, until: Date.now() + (file ? FOUND_TTL_MS : MISSING_TTL_MS) });
+    epochFiles.set(epochId, { file }, { ttl: file ? FOUND_TTL_MS : MISSING_TTL_MS });
     return file;
 }
 
@@ -227,7 +231,9 @@ async function splitterPending(weth: `0x${string}`) {
 /**
  * Pool balances straight from the chain (a claim depends on them), totals from the indexer, and where the money
  * comes from: market fees arrive in the pool on every fill; royalties wait in the splitter until release(), which
- * the epoch job calls before it builds. `availableWei` is what the next epoch would split if it were built now.
+ * the epoch job calls before it builds, and WETH in the pool (a release() by anyone) until the job unwraps it.
+ * `unallocatedWei` is the pool's own unallocated(), ETH only; `availableWei` is what the next epoch would split if it
+ * were built now.
  */
 export async function getPoolStatus(): Promise<Record<string, unknown>> {
     if (statusCache && Date.now() - statusCache.at < MARKET_CACHE_TTL_MS) return statusCache.value;
@@ -244,12 +250,13 @@ export async function getPoolStatus(): Promise<Record<string, unknown>> {
         ponderFetch<{ feesToPoolWei?: string }>("/market/stats").catch(() => null),
     ]);
     // The next epoch starts right after the pool's cursor (a cancelled epoch moves it back); before the first one, at 0.
-    const [pending, since] = await Promise.all([
+    const [poolWeth, pending, since] = await Promise.all([
+        publicClient.readContract({ address: weth, abi: erc20Abi, functionName: "balanceOf", args: [address] }),
         splitterPending(weth).catch(() => null),
         getSourcesSince(cursor > 0n ? cursor + 1n : 0n).catch(() => null),
     ]);
     const unallocated = balance - outstanding;
-    const available = unallocated + (pending?.toPool ?? 0n);
+    const available = unallocated + poolWeth + (pending?.toPool ?? 0n);
     const royaltiesReleased = BigInt((stats as { royaltiesToPoolWei?: string } | null)?.royaltiesToPoolWei ?? "0");
     const value = {
         poolAddress: address,
