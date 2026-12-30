@@ -377,7 +377,7 @@ contract HandoffOwnership is Script {
 
     /// @dev Every role, mover and writer event on the four role contracts since `fromBlock`, in chain order per
     ///      contract. Read in pages of LOG_RANGE blocks; a page the RPC refuses reverts the run.
-    function _roleLogs(Stack memory s, uint256 fromBlock) internal returns (VmSafe.Log[] memory out) {
+    function _roleLogs(Stack memory s, uint256 fromBlock) internal view returns (VmSafe.Log[] memory out) {
         address[6] memory targets = [
             address(s.storageV2),
             address(s.storageV2),

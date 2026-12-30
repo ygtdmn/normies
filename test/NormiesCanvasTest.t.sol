@@ -2,7 +2,6 @@
 pragma solidity 0.8.33;
 
 import { Test } from "forge-std/src/Test.sol";
-import { console2 } from "forge-std/src/console2.sol";
 import { Base64 } from "solady/utils/Base64.sol";
 import { LibString } from "solady/utils/LibString.sol";
 import { Normies } from "../src/Normies.sol";
@@ -518,6 +517,7 @@ contract NormiesCanvasTest is Test {
         assertEq(commitBlock, uint64(block.number));
         assertEq(tokenCount, 1);
         assertFalse(revealed);
+        assertEq(transferredAP, 0);
 
         uint256[] memory pixelCounts = lab.commitPixelCounts(0);
         assertEq(pixelCounts.length, 1);
@@ -935,7 +935,7 @@ contract NormiesCanvasTest is Test {
         transformStorage.setTransformedImageData(1, _createRealBitmap());
     }
 
-    function testTransformStorageIsTransformedDefault() public {
+    function testTransformStorageIsTransformedDefault() public view {
         assertFalse(transformStorage.isTransformed(1));
     }
 
@@ -1176,7 +1176,7 @@ contract NormiesCanvasTest is Test {
         assertEq(lab.actionPoints(2), (1200 * pct) / 100);
     }
 
-    function testBurnScalingBoundaries() public {
+    function testBurnScalingBoundaries() public pure {
         // Test exact boundary values: 489→tier1, 490→tier2, 889→tier2, 890→tier3
         assertEq(_expectedPercentageTierMin(489), 1);
         assertEq(_expectedPercentageTierMin(490), 2);

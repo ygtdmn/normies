@@ -2,9 +2,7 @@
 pragma solidity 0.8.33;
 
 import { Script } from "forge-std/src/Script.sol";
-import { Normies } from "../src/Normies.sol";
 import { NormiesRendererV2 } from "../src/NormiesRendererV2.sol";
-import { INormiesRenderer } from "../src/interfaces/INormiesRenderer.sol";
 import { INormiesStorage } from "../src/interfaces/INormiesStorage.sol";
 
 contract UpdateRendererV2 is Script {

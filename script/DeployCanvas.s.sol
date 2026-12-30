@@ -2,11 +2,9 @@
 pragma solidity 0.8.33;
 
 import { Script } from "forge-std/src/Script.sol";
-import { Normies } from "../src/Normies.sol";
 import { NormiesCanvasStorage } from "../src/NormiesCanvasStorage.sol";
 import { NormiesCanvas } from "../src/NormiesCanvas.sol";
 import { NormiesRendererV4 } from "../src/NormiesRendererV4.sol";
-import { INormiesRenderer } from "../src/interfaces/INormiesRenderer.sol";
 import { INormiesStorage } from "../src/interfaces/INormiesStorage.sol";
 import { INormiesCanvasStorage } from "../src/interfaces/INormiesCanvasStorage.sol";
 import { INormiesCanvas } from "../src/NormiesRendererV4.sol";
@@ -18,8 +16,6 @@ contract DeployCanvas is Script {
     {
         address normiesAddr = vm.envAddress("NORMIES_ADDRESS");
         address storageAddr = vm.envAddress("STORAGE_ADDRESS");
-
-        Normies normies = Normies(normiesAddr);
 
         vm.startBroadcast();
 
@@ -41,8 +37,7 @@ contract DeployCanvas is Script {
         // 5. Set canvas on renderer (for level reads)
         rendererV4.setCanvasContract(INormiesCanvas(address(canvas)));
 
-        // 6. Set renderer V4 on Normies contract
-        // normies.setRendererContract(INormiesRenderer(address(rendererV4)));
+        // 6. Not here: Normies.setRendererContract(rendererV4)
 
         // 7. Pause Canvas
         canvas.setPaused(true);
