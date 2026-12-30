@@ -220,3 +220,21 @@ describe("/arena", () => {
         expect((await app.request("/arena/rounds/99/refunds")).status).toBe(404);
     });
 });
+
+describe("/rarity/holder/:name.eth", () => {
+    it("tells an unknown name from a lookup that failed", async () => {
+        const { rarity } = await import("../src/routes/rarity.js");
+        const { cacheHeaders, errorsNoStore } = await import("../src/middleware/cache-headers.js");
+        const app = new Hono().use("*", errorsNoStore).use("*", cacheHeaders).route("/rarity", rarity);
+
+        ponder["/ens/resolve/nobody.eth"] = { address: null, name: "nobody.eth" };
+        const unknown = await app.request("/rarity/holder/nobody.eth");
+        expect(unknown.status).toBe(404);
+        expect(unknown.headers.get("cache-control")).toBe("public, max-age=30, s-maxage=30");
+
+        // The name service answers with an error: nothing is known about the name, so nothing is cached.
+        const failed = await app.request("/rarity/holder/somebody.eth");
+        expect(failed.status).toBe(502);
+        expect(failed.headers.get("cache-control")).toBe("no-store");
+    });
+});
