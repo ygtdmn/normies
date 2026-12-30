@@ -369,7 +369,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
   - Posted epochs: `root`, `amount`, `claimed`, `claims`, block range, `claimableAt`, fixed `sweepableAt` (earliest sweep time; claims remain open until swept), `status` (`posted`, `cancelled`, `swept`), and whether the payout file is published.
 
 - `GET /revshare/epochs/{id}/proof/{address}`
-  - `index`, `amount` and `proof` for `NormiesRevenuePool.claim(epochId, index, account, amount, proof)`. 404 if the address has no payout, or while the epoch is not open for claims (not posted, cancelled or swept).
+  - `index`, `amount` and `proof` for `NormiesRevenuePool.claim(epochId, index, account, amount, proof)`. 404 if the address has no payout, or if the epoch is not posted, was cancelled or was swept. The pool takes the claim from the epoch's `claimableAt` on.
 
 - `GET /revshare/wallet/{address}`
   - Live `score`, `sharePpm` and score `breakdown` (a projection of the next epoch, not a payout), `claimable` epochs with proofs, `claimableWei`, and past `claims`.

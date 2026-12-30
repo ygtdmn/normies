@@ -82,7 +82,7 @@ revshare.get("/files/:name", async (c) => {
     return c.json(file);
 });
 
-/** Only proofs the pool takes: the epoch is posted, and the file is the one it was posted with. */
+/** Only for a posted epoch, from the file it was posted with. The pool takes the claim from its `claimableAt` on. */
 revshare.get("/epochs/:id/proof/:address", async (c) => {
     const id = c.req.param("id");
     const address = c.req.param("address").toLowerCase();
