@@ -207,13 +207,13 @@ function listRarityNormiesFromCollection(
 
     const pxTier = params.get("px_tier");
     if (pxTier) {
-        const tiers = pxTier.split(",");
+        const tiers = new Set(pxTier.split(","));
         items = items.filter((token) => {
             const pixels = Number(attributeValue(token, "Pixel Count"));
-            return tiers.some((tier) =>
-                (tier === "low" && pixels <= 490) ||
-                (tier === "mid" && pixels >= 491 && pixels <= 890) ||
-                (tier === "high" && pixels >= 891),
+            return (
+                (tiers.has("low") && pixels <= 490) ||
+                (tiers.has("mid") && pixels >= 491 && pixels <= 890) ||
+                (tiers.has("high") && pixels >= 891)
             );
         });
     }
@@ -224,7 +224,8 @@ function listRarityNormiesFromCollection(
         items = items.filter((token) => ids.has(token.id));
     }
 
-    items = applyTraitFilters(items, params);
+    const traitFilters = parseTraitFilters(params);
+    if (traitFilters.length > 0) items = items.filter((token) => traitFilters.every((matches) => matches(token)));
     items.sort(sorter(sort, order, listings));
 
     const page = Math.max(1, Number(params.get("page") ?? 1) || 1);
@@ -611,41 +612,49 @@ function parseSort(params: URLSearchParams): { sort: string; order: 1 | -1 } {
     return { sort: sort || "rank", order: orderRaw === "desc" ? -1 : 1 };
 }
 
-function applyTraitFilters(tokens: RarityToken[], params: URLSearchParams): RarityToken[] {
-    let items = tokens;
-    for (const [key, val] of params.entries()) {
-        if (!val) continue;
-        if (key.startsWith("trait_") && key.endsWith("_min")) {
+/** Every trait with a value filter and a min and max comes to fewer than this. */
+export const MAX_TRAIT_FILTERS = 40;
+
+/** The different `trait_*` filters of a request; a repeated one changes nothing. */
+function traitParams(params: URLSearchParams): Map<string, [key: string, val: string]> {
+    const filters = new Map<string, [string, string]>();
+    for (const [key, val] of params) {
+        if (val && key.startsWith("trait_")) filters.set(`${key}=${val}`, [key, val]);
+    }
+    return filters;
+}
+
+export function hasTooManyTraitFilters(params: URLSearchParams): boolean {
+    return traitParams(params).size > MAX_TRAIT_FILTERS;
+}
+
+function parseTraitFilters(params: URLSearchParams): Array<(token: RarityToken) => boolean> {
+    return [...traitParams(params).values()].map(([key, val]) => {
+        if (key.endsWith("_min")) {
             const traitType = key.slice(6, -4).replace(/_/g, " ");
             const minVal = Number.parseFloat(val);
-            items = items.filter((token) => Number(attributeValue(token, traitType)) >= minVal);
-        } else if (key.startsWith("trait_") && key.endsWith("_max")) {
+            return (token) => Number(attributeValue(token, traitType)) >= minVal;
+        }
+        if (key.endsWith("_max")) {
             const traitType = key.slice(6, -4).replace(/_/g, " ");
             const maxVal = Number.parseFloat(val);
-            items = items.filter((token) => Number(attributeValue(token, traitType)) <= maxVal);
-        } else if (key.startsWith("trait_")) {
-            const traitType = key.slice(6).replace(/_/g, " ");
-            const allowed = val.split(",").map((item) => item.trim());
-            items = items.filter((token) => {
-                const attr = attributeValue(token, traitType);
-                return attr !== undefined && allowed.includes(String(attr));
-            });
+            return (token) => Number(attributeValue(token, traitType)) <= maxVal;
         }
-    }
-    return items;
+        const traitType = key.slice(6).replace(/_/g, " ");
+        const allowed = new Set(val.split(",").map((item) => item.trim()));
+        return (token) => {
+            const attr = attributeValue(token, traitType);
+            return attr !== undefined && allowed.has(String(attr));
+        };
+    });
 }
 
 function sorter(sort: string, order: 1 | -1, listings: Map<number, RarityListing>) {
     const getAttr = (token: RarityToken, trait: string) => Number(attributeValue(token, trait)) || 0;
-    const getPrice = (token: RarityToken) => {
-        const price = listings.get(token.id)?.priceEth;
-        return typeof price === "number" && Number.isFinite(price) ? price : Infinity;
-    };
-    const safeCmp = (a: number, b: number) => {
-        if (a === b) return 0;
-        if (!Number.isFinite(a)) return 1;
-        if (!Number.isFinite(b)) return -1;
-        return a - b;
+    /** In the asked order, with the Normies that have no such value last in both orders. */
+    const missingLast = (a: number | undefined, b: number | undefined) => {
+        if (a === undefined || b === undefined) return Number(a === undefined) - Number(b === undefined);
+        return (a - b) * order;
     };
     return (a: RarityToken, b: RarityToken) => {
         if (sort === "id") return (a.id - b.id) * order;
@@ -653,14 +662,28 @@ function sorter(sort: string, order: 1 | -1, listings: Map<number, RarityListing
         if (sort === "level") return (getAttr(a, "Level") - getAttr(b, "Level")) * order;
         if (sort === "action_points") return (getAttr(a, "Action Points") - getAttr(b, "Action Points")) * order;
         if (sort === "pixel_count") return (getAttr(a, "Pixel Count") - getAttr(b, "Pixel Count")) * order;
-        if (sort === "price") return safeCmp(getPrice(a), getPrice(b)) * order || a.rank - b.rank;
-        if (sort === "awake_registered") return ((a.agentOrder ?? 0) - (b.agentOrder ?? 0)) * order || a.rank - b.rank;
+        if (sort === "price") {
+            return missingLast(listings.get(a.id)?.priceEth, listings.get(b.id)?.priceEth) || a.rank - b.rank;
+        }
+        if (sort === "awake_registered") return missingLast(a.agentOrder, b.agentOrder) || a.rank - b.rank;
         return (a.rank - b.rank) * order;
     };
 }
 
+/** Each token's attributes by lowercase trait type. Kept beside the token, whose own fields go out in responses. */
+const attributeMaps = new WeakMap<RarityToken, Map<string, string | number>>();
+
 function attributeValue(token: RarityToken, traitType: string): string | number | undefined {
-    return token.attributes.find((attr) => attr.trait_type.toLowerCase() === traitType.toLowerCase())?.value;
+    let values = attributeMaps.get(token);
+    if (!values) {
+        values = new Map();
+        for (const { trait_type, value } of token.attributes) {
+            const key = trait_type.toLowerCase();
+            if (!values.has(key)) values.set(key, value);
+        }
+        attributeMaps.set(token, values);
+    }
+    return values.get(traitType.toLowerCase());
 }
 
 function getFloorPrice(listings: Map<number, RarityListing>): number | null {
