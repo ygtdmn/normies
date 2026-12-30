@@ -56,7 +56,7 @@ async function compositeVersion(tokenId: number, transform: TransformData): Prom
     const gridSize = transform.gridSize ?? 40;
     const block = BigInt(transform.blockNumber);
     const [rawBase, clearedAt] = await Promise.all([
-        getBaseImageDataAtBlock(tokenId, block),
+        getBaseImageDataAtBlock(tokenId, block, transform.txHash),
         getBaseClearedBlock(tokenId),
     ]);
     const base = clearedAt !== null && block >= clearedAt ? emptyBitmap(gridSize) : fitToGrid(rawBase, gridSize);

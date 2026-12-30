@@ -238,6 +238,12 @@
         </div>
 
         <div class="endpoint">
+            <span class="method">GET</span><span class="path">/normie/images</span><span class="response-type">application/json</span>
+            <p class="desc">Active SVGs of several Normies in one response: <code>{ "images": { "1": "&lt;svg...&gt;" } }</code>. An id that is not in <code>images</code> is not an indexed Normie. When some art cannot be read right now the whole request is a <code>502</code>: keep what you have and retry.</p>
+            <p class="meta">Query: <code>ids</code>, up to 200, separated by commas. Cache: <code>public, max-age=60, stale-while-revalidate=86400</code>, plus <code>CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400</code></p>
+        </div>
+
+        <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/image.svg</span><span class="response-type">image/svg+xml</span>
             <p class="desc">Returns the active SVG image. Zombie art and Canvas transforms are applied when present.</p>
             <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, stale-while-revalidate=86400</code>, plus <code>CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400</code></p>
@@ -296,7 +302,7 @@
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/canvas/diff</span><span class="response-type">application/json</span>
-            <p class="desc">Pixel diff between active base art and Canvas transform: added, removed, and net change.</p>
+            <p class="desc">Pixel diff between active base art and Canvas transform: added, removed, and net change. A blank canvas has no base art, so every pixel drawn on it counts as added.</p>
             <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, s-maxage=300</code></p>
         </div>
 
