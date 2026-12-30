@@ -95,7 +95,7 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     BlankCanvasPriceSet: "notice",
     BurnTiersSet: "notice",
     MaxBurnPercentSet: "notice",
-    ClaimWindowSet: "notice",
+    ClaimWindowSet: "urgent",
     LegendaryCanvasSet: "notice",
     LegendaryCanvasCleared: "notice",
     BatchMetadataUpdate: "notice",

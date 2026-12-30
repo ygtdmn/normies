@@ -35,6 +35,7 @@ const pool = (over: Partial<PoolState> = {}): PoolState => ({
     unallocated: 1000n,
     paused: false,
     unopened: null,
+    claimWindow: 365n * 86_400n,
     ...over,
 });
 
@@ -101,6 +102,16 @@ describe("prePostProblems", () => {
 
     it("refuses when the unreserved ETH has gone down since the build", () => {
         expect(prePostProblems(epoch(), pool({ unallocated: 989n }))[0]).toMatch(/pays 990 wei but the pool has only 989/);
+    });
+
+    it("refuses a claim window outside 30 days to 2 years, which the epoch would keep for good", () => {
+        const days = (n: bigint) => prePostProblems(epoch(), pool({ claimWindow: n * 86_400n }));
+        expect(days(30n)).toEqual([]);
+        expect(days(730n)).toEqual([]);
+        expect(days(29n)[0]).toMatch(/claim window is 2505600 seconds, outside 30 to 730 days/);
+        expect(days(731n)[0]).toMatch(/outside 30 to 730 days/);
+        // 365 days typed in milliseconds
+        expect(prePostProblems(epoch(), pool({ claimWindow: 31_536_000_000n }))).toHaveLength(1);
     });
 
     it("refuses a paused pool and leaves that add up to more than the amount", () => {

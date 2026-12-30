@@ -111,6 +111,7 @@ const opsAbi = parseAbi([
     "function cursorToBlock() view returns (uint64)",
     "function unallocated() view returns (uint256)",
     "function paused() view returns (bool)",
+    "function claimWindow() view returns (uint64)",
     "function outstanding() view returns (uint256)",
     "function owner() view returns (address)",
     "function hasAnyRole(address user, uint256 roles) view returns (bool)",
@@ -135,14 +136,15 @@ function makeClient(url: string): PublicClient {
 }
 
 async function poolState(client: PublicClient, pool: `0x${string}`): Promise<PoolState> {
-    const [nextEpochId, cursorToBlock, unallocated, paused] = await Promise.all([
+    const [nextEpochId, cursorToBlock, unallocated, paused, claimWindow] = await Promise.all([
         client.readContract({ address: pool, abi: opsAbi, functionName: "nextEpochId" }),
         client.readContract({ address: pool, abi: opsAbi, functionName: "cursorToBlock" }),
         client.readContract({ address: pool, abi: opsAbi, functionName: "unallocated" }),
         client.readContract({ address: pool, abi: opsAbi, functionName: "paused" }),
+        client.readContract({ address: pool, abi: opsAbi, functionName: "claimWindow" }),
     ]);
     const unopened = await unopenedEpoch(client, pool, nextEpochId);
-    return { nextEpochId, cursorToBlock: BigInt(cursorToBlock), unallocated, paused, unopened };
+    return { nextEpochId, cursorToBlock: BigInt(cursorToBlock), unallocated, paused, unopened, claimWindow: BigInt(claimWindow) };
 }
 
 /** The newest epoch that is not cancelled, if its claims have not opened by the latest block. */
