@@ -378,7 +378,7 @@ export async function getIndexedZombieConversionsForWallet(
     limit = 50,
     offset = 0,
 ): Promise<IndexedZombieConversion[]> {
-    return ponderFetch(`/zombies/wallet/${address.toLowerCase()}?limit=${limit}&offset=${offset}`);
+    return ponderFetch(`/zombies/wallet/${encodeURIComponent(address.toLowerCase())}?limit=${limit}&offset=${offset}`);
 }
 
 export async function getIndexedZombieConversionsForToken(tokenId: number): Promise<IndexedZombieConversion[]> {
@@ -442,7 +442,7 @@ export async function getPendingLegacyBurns(owner?: string, limit = 50, offset =
 }
 
 export async function getBurnsForAddress(address: string, limit = 50, offset = 0): Promise<BurnCommitmentData[]> {
-    return ponderFetch(`/burns/address/${address}?limit=${limit}&offset=${offset}`);
+    return ponderFetch(`/burns/address/${encodeURIComponent(address)}?limit=${limit}&offset=${offset}`);
 }
 
 export async function getBurnsForReceiver(tokenId: number, limit = 50, offset = 0): Promise<BurnCommitmentData[]> {
@@ -458,7 +458,10 @@ export async function getBurnedTokenIds(): Promise<{ count: number; ids: number[
     return ponderFetch(`/burned-tokens/ids`);
 }
 
-export async function getBurnedToken(tokenId: number): Promise<BurnedTokenData[]> {
+/** One burn record with the commitment it belongs to. Throws a 404 for a token that is not burned. */
+export async function getBurnedToken(
+    tokenId: number,
+): Promise<BurnedTokenData & { commitment: BurnCommitmentData | null }> {
     return ponderFetch(`/burned-tokens/${tokenId}`);
 }
 

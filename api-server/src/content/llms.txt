@@ -566,7 +566,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
   - Cache: `public, max-age=30, s-maxage=60, stale-while-revalidate=300`
 
 - `POST /agents/binding/batch`
-  - Batch binding lookup. Body: `{ "tokenIds": [...] }`.
+  - Batch binding lookup. Body: `{ "tokenIds": [...] }`, at most 1000 ids of 0-9999. Tokens without an agent are left out of `bindings`.
   - Cache: `public, max-age=30, s-maxage=60`
 
 - `GET /agents/by-agent-id/{agentId}`

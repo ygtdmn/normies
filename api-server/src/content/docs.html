@@ -766,7 +766,7 @@
 
         <div class="endpoint">
             <span class="method">POST</span><span class="path">/agents/binding/batch</span><span class="response-type">application/json</span>
-            <p class="desc">Batch ERC-8004 binding lookup. Body: <code>{ "tokenIds": [...] }</code>.</p>
+            <p class="desc">Batch ERC-8004 binding lookup. Body: <code>{ "tokenIds": [...] }</code>, at most 1000 ids of 0-9999. Tokens without an agent are left out of <code>bindings</code>.</p>
             <p class="meta">Cache: <code>public, max-age=30, s-maxage=60</code></p>
         </div>
 
