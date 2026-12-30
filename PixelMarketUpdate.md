@@ -229,7 +229,10 @@ first epoch does not score the hours before launch.
    `MODE=check DEPLOY_BLOCK=<step 3's first block> DEPLOYER=<deployer> EXTRA_WRITERS=<bot key> forge script
    script/HandoffOwnership.s.sol --rpc-url mainnet` (same env) must print "handoff verified". Besides the current
    state it replays every role, mover and writer event since `DEPLOY_BLOCK`, so a role held by anyone outside this
-   layout fails it (the RPC must serve `eth_getLogs` over that range). Paste the output here: it ends with the fee
+   layout fails it (the RPC must serve `eth_getLogs` over that range). Contracts given a ledger role later are listed
+   in `EXTRA_MOVERS` as `address:role` pairs; today that is the Arena (storage, queue and skins) and the pixel gifts:
+   `EXTRA_MOVERS=0x235403069C8516369Eb36d29bb1a498a469Ab9f0:4,0x5E7A4410375Ce710C04957aa9Ae33467ffD1f9d0:4,0x3F298B7b7d5300Aab34a22470b8d1d54b8b30A05:4,0x0309407B7D56a99f32d4Ceb67e21bC1803b5aA8e:1`.
+   Paste the output here: it ends with the fee
    and royalty recipients and each Safe's threshold. Still look at each Safe's signer list in the Safe app: the
    script checks the thresholds and that the sets differ, not who the people are.
 6. **Renderer flip.** From the Normies owner: `setRendererContract(rendererV6)`. Spot check

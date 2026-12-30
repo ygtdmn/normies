@@ -43,6 +43,7 @@ contract HandoffOwnershipTest is PixelMarketBase {
     address poster = address(0x9057);
     NormiesRevenuePool pool;
     NormiesRoyaltySplitter splitter;
+    HandoffOwnership.Mover[] noMovers;
 
     function setUp() public override {
         // Every role, mover and writer event from the deployment on, for checkHistory.
@@ -89,7 +90,7 @@ contract HandoffOwnershipTest is PixelMarketBase {
     function testHandoffLeavesTheDeployerWithNothing() public {
         _run();
         handoff.check(_stack(), _holders(), address(this));
-        handoff.checkHistory(_stack(), _holders(), new address[](0), _logs());
+        handoff.checkHistory(_stack(), _holders(), new address[](0), noMovers, _logs());
 
         assertEq(storageV2.owner(), address(adminSafe));
         assertEq(canvas.owner(), address(adminSafe));
@@ -197,7 +198,7 @@ contract HandoffOwnershipTest is PixelMarketBase {
         h.treasurySafe = h.adminSafe;
         handoff.handoff(_stack(), h, address(this));
         handoff.check(_stack(), h, address(this));
-        handoff.checkHistory(_stack(), h, new address[](0), _logs());
+        handoff.checkHistory(_stack(), h, new address[](0), noMovers, _logs());
         assertEq(pool.owner(), address(adminSafe));
         assertEq(splitter.owner(), address(adminSafe));
         adminSafe.exec(address(pool), abi.encodeCall(pool.withdrawUnallocated, (address(adminSafe), 0)));
@@ -249,7 +250,7 @@ contract HandoffOwnershipTest is PixelMarketBase {
                 )
             )
         );
-        handoff.checkHistory(_stack(), _holders(), new address[](0), logs); // ...the replay does
+        handoff.checkHistory(_stack(), _holders(), new address[](0), noMovers, logs); // ...the replay does
     }
 
     function testHistoryCatchesAStrayMover() public {
@@ -257,7 +258,44 @@ contract HandoffOwnershipTest is PixelMarketBase {
         _run();
         VmSafe.Log[] memory logs = _logs();
         vm.expectRevert(bytes(string.concat("unexpected mover role for ", vm.toString(address(0x3A9)))));
-        handoff.checkHistory(_stack(), _holders(), new address[](0), logs);
+        handoff.checkHistory(_stack(), _holders(), new address[](0), noMovers, logs);
+    }
+
+    function testHistoryAcceptsOnlyTheListedMovers() public {
+        address arena = address(0xA4E);
+        address gifts = address(0x61F);
+        address old = address(0x01D);
+        storageV2.setMoverRoles(old, storageV2.ROLE_WRAPPER());
+        storageV2.setMoverRoles(arena, storageV2.ROLE_WRAPPER());
+        storageV2.setMoverRoles(gifts, storageV2.ROLE_CANVAS());
+        _run();
+        VmSafe.Log[] memory logs = _logs();
+        address[] memory none = new address[](0);
+        HandoffOwnership.Mover[] memory movers =
+            handoff.parseMovers(string.concat(vm.toString(arena), ":4,", vm.toString(gifts), ":1"));
+
+        // A replaced contract that kept its role is still caught next to the listed ones.
+        vm.expectRevert(bytes(string.concat("unexpected mover role for ", vm.toString(old))));
+        handoff.checkHistory(_stack(), _holders(), none, movers, logs);
+
+        adminSafe.exec(address(storageV2), abi.encodeCall(storageV2.setMoverRoles, (old, 0)));
+        handoff.checkHistory(_stack(), _holders(), none, movers, logs);
+
+        // A listed mover holds exactly its role: not another one, and not none.
+        adminSafe.exec(address(storageV2), abi.encodeCall(storageV2.setMoverRoles, (arena, 5)));
+        vm.expectRevert(bytes(string.concat("wrong mover role for ", vm.toString(arena))));
+        handoff.checkHistory(_stack(), _holders(), none, movers, logs);
+        adminSafe.exec(address(storageV2), abi.encodeCall(storageV2.setMoverRoles, (arena, 0)));
+        vm.expectRevert(bytes(string.concat("wrong mover role for ", vm.toString(arena))));
+        handoff.checkHistory(_stack(), _holders(), none, movers, logs);
+    }
+
+    function testExtraMoversAreAddressAndRolePairs() public {
+        assertEq(handoff.parseMovers("").length, 0);
+        vm.expectRevert("EXTRA_MOVERS must be address:role pairs");
+        handoff.parseMovers("0x0000000000000000000000000000000000000A4E");
+        vm.expectRevert("EXTRA_MOVERS: a role is 1 (canvas), 2 (market), 4 (wrapper) or their sum");
+        handoff.parseMovers("0x0000000000000000000000000000000000000A4E:0");
     }
 
     function testHistoryAcceptsOnlyTheListedWriters() public {
@@ -266,22 +304,22 @@ contract HandoffOwnershipTest is PixelMarketBase {
         _run();
         VmSafe.Log[] memory logs = _logs();
         vm.expectRevert(bytes(string.concat("unexpected overlay writer ", vm.toString(bot))));
-        handoff.checkHistory(_stack(), _holders(), new address[](0), logs);
+        handoff.checkHistory(_stack(), _holders(), new address[](0), noMovers, logs);
 
         address[] memory writers = new address[](1);
         writers[0] = bot;
-        handoff.checkHistory(_stack(), _holders(), writers, logs);
+        handoff.checkHistory(_stack(), _holders(), writers, noMovers, logs);
 
         // A listed writer that was removed is reported as missing.
         adminSafe.exec(address(storageV2), abi.encodeCall(storageV2.setAuthorizedWriter, (bot, false)));
         vm.expectRevert(bytes(string.concat("missing overlay writer ", vm.toString(bot))));
-        handoff.checkHistory(_stack(), _holders(), writers, logs);
+        handoff.checkHistory(_stack(), _holders(), writers, noMovers, logs);
     }
 
     function testHistoryNeedsTheDeploymentEvents() public {
         _run();
         vm.expectRevert("no role events found: is DEPLOY_BLOCK at or before the deployment?");
-        handoff.checkHistory(_stack(), _holders(), new address[](0), new VmSafe.Log[](0));
+        handoff.checkHistory(_stack(), _holders(), new address[](0), noMovers, new VmSafe.Log[](0));
     }
 
     function testNormiesMustSitWithTheAdminSafeWithRescueLocked() public {

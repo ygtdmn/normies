@@ -43,7 +43,9 @@ import { Lifebuoy } from "solady/utils/Lifebuoy.sol";
  * Env: CANVAS_STORAGE_V2_ADDRESS, CANVAS_V2_ADDRESS, MARKET_ADDRESS, RENDERER_V6_ADDRESS, REVENUE_POOL_ADDRESS,
  *      ROYALTY_SPLITTER_ADDRESS, ADMIN_SAFE, OPERATIONS_SAFE, REVSHARE_POSTER; optional MODE, TREASURY_SAFE.
  *      Check mode: DEPLOY_BLOCK (required, the block the V2 stack was deployed in), DEPLOYER, EXTRA_WRITERS
- *      (comma separated overlay writers besides canvas V2, e.g. the bot key), NORMIES_ADDRESS.
+ *      (comma separated overlay writers besides canvas V2, e.g. the bot key), EXTRA_MOVERS (comma separated
+ *      address:role pairs, the ledger movers besides canvas V2 and the market, e.g. the Arena storage with role 4),
+ *      NORMIES_ADDRESS.
  */
 /// @dev The two Safe reads the checks need.
 interface ISafe {
@@ -81,6 +83,12 @@ contract HandoffOwnership is Script {
         address poster;
     }
 
+    /// @dev A contract that moves pixels on the ledger besides canvas V2 and the market, and its exact role.
+    struct Mover {
+        address who;
+        uint8 role;
+    }
+
     function run() public {
         Stack memory s = _stack();
         Holders memory h = Holders(
@@ -93,7 +101,13 @@ contract HandoffOwnership is Script {
         if (keccak256(bytes(mode)) == keccak256("check")) {
             check(s, h, vm.envOr("DEPLOYER", address(0)));
             address[] memory none;
-            checkHistory(s, h, vm.envOr("EXTRA_WRITERS", ",", none), _roleLogs(s, vm.envUint("DEPLOY_BLOCK")));
+            checkHistory(
+                s,
+                h,
+                vm.envOr("EXTRA_WRITERS", ",", none),
+                parseMovers(vm.envOr("EXTRA_MOVERS", string(""))),
+                _roleLogs(s, vm.envUint("DEPLOY_BLOCK"))
+            );
             console.log("handoff verified");
         } else {
             require(keccak256(bytes(mode)) == keccak256("handoff"), "MODE must be handoff or check");
@@ -201,16 +215,23 @@ contract HandoffOwnership is Script {
     /**
      * @notice Roles, movers and writers cannot be enumerated on chain, so this walks every event that ever set one
      *         (`logs`, from the deployment on) and requires each address it names to hold exactly what the layout
-     *         gives it now: the Operations Safe and the poster their roles, canvas V2 and the market their mover
-     *         roles, canvas V2 and `extraWriters` a writer slot, everyone else nothing.
+     *         gives it now: the Operations Safe and the poster their roles, canvas V2, the market and `extraMovers`
+     *         their mover roles, canvas V2 and `extraWriters` a writer slot, everyone else nothing.
      */
     function checkHistory(
         Stack memory s,
         Holders memory h,
         address[] memory extraWriters,
+        Mover[] memory extraMovers,
         VmSafe.Log[] memory logs
     ) public view {
         require(s.storageV2.authorizedWriters(address(s.canvas)), "canvas V2 is not an overlay writer on storage V2");
+        for (uint256 i; i < extraMovers.length; ++i) {
+            require(
+                s.storageV2.moverRoles(extraMovers[i].who) == extraMovers[i].role,
+                string.concat("wrong mover role for ", vm.toString(extraMovers[i].who))
+            );
+        }
         uint256 replayed;
         for (uint256 i; i < logs.length; ++i) {
             VmSafe.Log memory l = logs[i];
@@ -224,10 +245,7 @@ contract HandoffOwnership is Script {
             } else if (
                 l.emitter == address(s.storageV2) && l.topics[0] == NormiesCanvasStorageV2.MoverRolesSet.selector
             ) {
-                uint8
-                    want = who == address(s.canvas)
-                        ? s.storageV2.ROLE_CANVAS()
-                        : who == address(s.market) ? s.storageV2.ROLE_MARKET() : 0;
+                uint8 want = _expectedMover(s, extraMovers, who);
                 require(
                     s.storageV2.moverRoles(who) == want, string.concat("unexpected mover role for ", vm.toString(who))
                 );
@@ -246,6 +264,20 @@ contract HandoffOwnership is Script {
         }
         require(replayed > 0, "no role events found: is DEPLOY_BLOCK at or before the deployment?");
         console.log("role events replayed      ", replayed);
+    }
+
+    /// @notice "0xabc…:4,0xdef…:1" as movers. Empty means none.
+    function parseMovers(string memory list) public pure returns (Mover[] memory movers) {
+        if (bytes(list).length == 0) return movers;
+        string[] memory entries = vm.split(list, ",");
+        movers = new Mover[](entries.length);
+        for (uint256 i; i < entries.length; ++i) {
+            string[] memory pair = vm.split(entries[i], ":");
+            require(pair.length == 2, "EXTRA_MOVERS must be address:role pairs");
+            uint256 role = vm.parseUint(pair[1]);
+            require(role > 0 && role < 8, "EXTRA_MOVERS: a role is 1 (canvas), 2 (market), 4 (wrapper) or their sum");
+            movers[i] = Mover(vm.parseAddress(pair[0]), uint8(role));
+        }
     }
 
     // ──────────────────────────────────────────────
@@ -332,6 +364,15 @@ contract HandoffOwnership is Script {
     ) internal pure returns (uint256) {
         if (who == h.operationsSafe) return target == address(s.storageV2) ? GUARDIAN : GUARDIAN | CONFIG;
         if (who == h.poster && target == address(s.pool)) return POSTER;
+        return 0;
+    }
+
+    function _expectedMover(Stack memory s, Mover[] memory extra, address who) internal view returns (uint8) {
+        if (who == address(s.canvas)) return s.storageV2.ROLE_CANVAS();
+        if (who == address(s.market)) return s.storageV2.ROLE_MARKET();
+        for (uint256 i; i < extra.length; ++i) {
+            if (extra[i].who == who) return extra[i].role;
+        }
         return 0;
     }
 
