@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,20 @@ describe("GET /revshare/status", () => {
         expect(body.current).toMatchObject({ marketFeesWei: "500", royaltiesWei: "350", otherWei: "100" });
     });
 
+    it("is read once for everyone who asks at the same time, and again after a failure", async () => {
+        chain.getBalance.mockRejectedValue(new Error("HTTP request failed."));
+        chain.readContract.mockImplementation(async ({ functionName }: { functionName: string }) => values[functionName] ?? 0n);
+        expect((await Promise.all([get("/status"), get("/status")])).map((r) => r.status)).toEqual([502, 502]);
+        expect(chain.getBalance).toHaveBeenCalledTimes(1);
+
+        chain.getBalance.mockReset().mockImplementation(async ({ address }: { address: string }) => balances[address]);
+        const [first, second] = await Promise.all([get("/status"), get("/status")]);
+        expect([first.status, second.body]).toEqual([200, first.body]);
+        await get("/status");
+        // The pool's and the splitter's.
+        expect(chain.getBalance).toHaveBeenCalledTimes(2);
+    });
+
     it("answers a failed read with a fixed message", async () => {
         chain.getBalance.mockRejectedValue(new Error("HTTP request failed. details"));
         chain.readContract.mockResolvedValue(0n);
@@ -156,5 +170,31 @@ describe("epoch files", () => {
         writeFileSync(join(DIR, "epochs", "22.json"), JSON.stringify({ epochId: "22" }));
         expect(await get("/files/21.json")).toEqual({ status: 200, body: file("21") });
         expect((await get("/files/22.json")).status).toBe(404);
+    });
+
+    it("a local file is read again only when it has changed", async () => {
+        const { loadEpochFile } = await import("../src/services/revshare-data.js");
+        const path = join(DIR, "epochs", "23.json");
+        expect(await loadEpochFile("23")).toBeNull();
+        writeFileSync(path, JSON.stringify(file("23")));
+        const first = await loadEpochFile("23");
+        expect(first).toEqual(file("23"));
+        expect(await loadEpochFile("23")).toBe(first);
+
+        // The job puts a new file in the old one's place, here of the same size and time.
+        const { atime, mtime } = statSync(path);
+        const other = `0x${"22".repeat(32)}`;
+        writeFileSync(`${path}.tmp`, JSON.stringify(file("23", other)));
+        renameSync(`${path}.tmp`, path);
+        utimesSync(path, atime, mtime);
+        expect((await loadEpochFile("23"))?.root).toBe(other);
+
+        // Half a file is not one; the whole one is found as soon as it is there.
+        writeFileSync(path, JSON.stringify(file("23")).slice(0, 50));
+        expect(await loadEpochFile("23")).toBeNull();
+        writeFileSync(path, JSON.stringify(file("23")));
+        expect((await loadEpochFile("23"))?.root).toBe(ROOT);
+        rmSync(path);
+        expect(await loadEpochFile("23")).toBeNull();
     });
 });

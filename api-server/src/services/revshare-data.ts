@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { LRUCache } from "lru-cache";
 import { parseAbi } from "viem";
@@ -155,20 +155,30 @@ const epochFiles = new LRUCache<string, { file: EpochFile | null }>({ max: 500 }
 const FOUND_TTL_MS = 10 * 60_000;
 const MISSING_TTL_MS = 60_000;
 
+/** Parsed files of REVSHARE_DIR (about 2 MB each), with the version on disk each one was read from. */
+const localEpochFiles = new LRUCache<string, { version: string; file: EpochFile | null }>({ max: 50 });
+
 const isEpochFile = (data: EpochFile | null, epochId: string) => data?.epochId === epochId && Array.isArray(data.leaves);
 
 /**
- * An epoch's payout table. A local file in REVSHARE_DIR wins (a dev machine); otherwise it is read from the job's
- * folder on the indexer host (/revshare-epochs/<id>.json, with the indexer secret). /revshare/files/<id>.json serves
- * it publicly, which is the epoch's on-chain dataURI. Callers still compare its root with the indexed epoch.
+ * An epoch's payout table. A local file in REVSHARE_DIR wins (the job's own server, or a dev machine), and is read
+ * again only when it has changed; otherwise it is read from the job's folder on the indexer host
+ * (/revshare-epochs/<id>.json, with the indexer secret). /revshare/files/<id>.json serves it publicly, which is the
+ * epoch's on-chain dataURI. Callers still compare its root with the indexed epoch.
  */
 export async function loadEpochFile(epochId: string): Promise<EpochFile | null> {
     if (!/^\d{1,9}$/.test(epochId)) return null;
     const path = join(REVSHARE_DIR, "epochs", `${epochId}.json`);
     if (existsSync(path)) {
         try {
+            const { ino, mtimeMs, size } = statSync(path);
+            const version = `${ino}-${mtimeMs}-${size}`;
+            const known = localEpochFiles.get(epochId);
+            if (known?.version === version) return known.file;
             const parsed = JSON.parse(readFileSync(path, "utf8")) as EpochFile;
-            return isEpochFile(parsed, epochId) ? parsed : null;
+            const file = isEpochFile(parsed, epochId) ? parsed : null;
+            localEpochFiles.set(epochId, { version, file });
+            return file;
         } catch {
             return null;
         }
@@ -215,6 +225,7 @@ export function currentSplit(available: bigint, pending: bigint, since: { fromBl
 }
 
 let statusCache: { at: number; value: Record<string, unknown> } | null = null;
+let statusInFlight: Promise<Record<string, unknown>> | null = null;
 
 /** The royalty splitter's ETH and WETH, and the holders' part of it (poolBps): royalties not yet released. */
 async function splitterPending(weth: `0x${string}`) {
@@ -235,8 +246,7 @@ async function splitterPending(weth: `0x${string}`) {
  * `unallocatedWei` is the pool's own unallocated(), ETH only; `availableWei` is what the next epoch would split if it
  * were built now.
  */
-export async function getPoolStatus(): Promise<Record<string, unknown>> {
-    if (statusCache && Date.now() - statusCache.at < MARKET_CACHE_TTL_MS) return statusCache.value;
+async function readPoolStatus(): Promise<Record<string, unknown>> {
     const address = REVENUE_POOL_ADDRESS!;
     const [balance, outstanding, claimWindow, paused, nextEpochId, weth, cursor, stats, market] = await Promise.all([
         publicClient.getBalance({ address }),
@@ -286,4 +296,13 @@ export async function getPoolStatus(): Promise<Record<string, unknown>> {
     };
     statusCache = { at: Date.now(), value };
     return value;
+}
+
+/** The pool's status, cached for a few seconds; concurrent callers share one read. */
+export async function getPoolStatus(): Promise<Record<string, unknown>> {
+    if (statusCache && Date.now() - statusCache.at < MARKET_CACHE_TTL_MS) return statusCache.value;
+    statusInFlight ??= readPoolStatus().finally(() => {
+        statusInFlight = null;
+    });
+    return statusInFlight;
 }
