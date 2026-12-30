@@ -58,8 +58,9 @@ Invariants worth knowing before touching anything:
   (`storageV2.availableBalance`, `lockedBalance`, `unlockAt`; a blocked spend reverts `PixelsCoolingDown`).
   Pixels already past their cooldown stay spendable while new arrivals wait. Each arrival restarts the clock for
   everything still cooling in that wallet, so the whole cooling amount unlocks one cooldown after the latest
-  arrival. Today only the wallet itself causes arrivals that cool (its own withdrawals, purchases and cancels), so
-  nobody else can extend it; any future mover (a wrapper) must keep it that way. Burn rewards minted to a wallet
+  arrival. In the Pixel Market itself only the wallet causes arrivals that cool (its own withdrawals, purchases and
+  cancels). The later movers add a few that it does not start: a pixel gift, an Arena withdrawal made by the holder's
+  delegate, and a skin purchase, whose pixels go to the skins treasury. Burn rewards minted to a wallet
   and the balances of movers (the market) never cool.
 - `setCooldown` is for wrapper contracts only, never a person's wallet. It raises one address's
   cooldown between the default and `MAX_COOLDOWN` (seven days). On an address that keeps receiving pixels more
