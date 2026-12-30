@@ -5,6 +5,7 @@ import { getRarityLegendaryConfig, putRarityLegendaryConfig } from "../services/
 import { getPixelBalance } from "../services/pixel-market-data.js";
 import { PIXEL_MARKET_ENABLED } from "../config.js";
 import {
+    historicalBlockError,
     getHistoricalRarityHolder,
     getHistoricalRarityNormie,
     getHistoricalRarityStats,
@@ -54,6 +55,15 @@ rarity.get("/docs", (c) => c.json({
         "SSE /listings/stream",
     ],
 }));
+
+// A blockNumber that is not a number is left to the routes below.
+rarity.use("/historical/:blockNumber/*", async (c, next) => {
+    const blockNumber = parseBlockNumber(c.req.param("blockNumber"));
+    const refused = "error" in blockNumber ? null : await historicalBlockError(blockNumber.value);
+    if (!refused) return next();
+    if (refused.status === 503) c.header("Retry-After", "10");
+    return c.json({ error: refused.error }, refused.status);
+});
 
 rarity.get("/normies", async (c) => {
     return c.json(await listRarityNormies(new URL(c.req.url).searchParams));
