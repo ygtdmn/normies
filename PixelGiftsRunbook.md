@@ -154,7 +154,8 @@ cast call 0x235403069C8516369Eb36d29bb1a498a469Ab9f0 'balanceOf(uint256)(uint256
 
 ### 7. After it is live
 
-- Add it to `api-server/src/watch/contracts.ts` so the watcher names it in Discord.
+- The watcher names it in Discord (`api-server/src/watch/contracts.ts`): role changes are urgent, gifts are notices. A
+  new deployment's address goes there.
 
 ## Reverts the gifter may see
 
