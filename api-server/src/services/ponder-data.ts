@@ -161,12 +161,14 @@ export interface StatsData {
     totalCanvasSinks: number;
 }
 
-export interface RaritySnapshotToken extends IndexedTokenData {
+export interface RaritySnapshotToken extends Pick<IndexedTokenData, "tokenId" | "traitsHex"> {
     owner: string | null;
-    canvas: IndexedCanvasState | null;
-    zombie: IndexedZombieState | null;
-    legendaryCanvas: IndexedLegendaryCanvasState | null;
+    canvas: Pick<IndexedCanvasState, "actionPoints" | "customized" | "gridSize" | "baseCleared"> | null;
+    zombie: { isZombie: boolean; attributesJson: string | null; bitmap?: `0x${string}` | null } | null;
+    legendaryCanvas: Pick<IndexedLegendaryCanvasState, "isLegendary" | "artistName"> | null;
+    /** The live snapshot has this count; past blocks, and an indexer that does not know `slim`, have the bitmaps. */
     displayPixelCount?: number | null;
+    rawImageData?: `0x${string}`;
 }
 
 export interface RaritySnapshotBurnHolder {
@@ -189,7 +191,7 @@ export interface RaritySnapshotData {
     recursiveBurnHolders: {
         wallets: RaritySnapshotBurnHolder[];
     };
-    agentBindings: AgentBindingData[];
+    agentBindings: Pick<AgentBindingData, "tokenId" | "timestamp">[];
     stats: {
         totalTokenData: number;
         totalOwners: number;
@@ -554,12 +556,14 @@ export async function getStats(): Promise<StatsData> {
 export async function getRaritySnapshot(tokenContract?: string, blockNumber?: bigint | number | string): Promise<RaritySnapshotData> {
     const params = new URLSearchParams();
     if (tokenContract) params.set("tokenContract", tokenContract.toLowerCase());
-    const qs = params.toString();
     if (blockNumber !== undefined) {
+        const qs = params.toString();
         const path = `/rarity/snapshot/block/${blockNumber.toString()}`;
         return ponderFetch<RaritySnapshotData>(qs ? `${path}?${qs}` : path);
     }
-    return ponderFetch<RaritySnapshotData>(qs ? `/rarity/snapshot?${qs}` : "/rarity/snapshot");
+    // Only the fields above, not the rows they come from.
+    params.set("slim", "1");
+    return ponderFetch<RaritySnapshotData>(`/rarity/snapshot?${params.toString()}`);
 }
 
 // ──────────────────────────────────────────────
