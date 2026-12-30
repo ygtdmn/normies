@@ -6,14 +6,14 @@ new blocks (3 behind the head) and posts to Discord, one message per transaction
 - **every transaction either Safe executes**, decoded call by call (MultiSend batches unpacked) with the signer who
   sent it. Admin Safe transactions are urgent, Operations Safe transactions are notices;
 - **Safe signer and setup changes** (owners, threshold, modules, guards): urgent;
-- **ownership, roles, movers, writers, cooldowns, fee recipients, royalty routes, withdrawals, and the Arena's
-  adapter, treasury, sweeps and rescues** on the Normies contracts: urgent. A `RolesUpdated` that changed nothing is a
+- **ownership, roles, movers, writers, cooldowns, fee recipients, royalty routes, withdrawals, the claim window, and
+  the Arena's adapter, treasury, sweeps and rescues** on the Normies contracts: urgent. A `RolesUpdated` that changed nothing is a
   notice, because anyone can renounce a role they do not hold;
 - **`EpochPosted` and `EpochCancelled`**: urgent. The only `EpochPosted` you should ever see is the monthly job's (the
   1st, about 03:00 to 07:00 UTC; the job's own message names the same epoch and transaction) or, in approval mode, the
   one right after you ran `sudo normies revshare approve`. Any other is the stolen poster key case
   ([revenue share runbook, "A post nobody expected"](../../RevenueShareRunbook.md#a-post-nobody-expected-stolen-poster-key));
-- operating changes (pauses, prices, burn tiers, claim window, Legendary Canvas, Arena round settings, pixel gifts):
+- operating changes (pauses, prices, burn tiers, Legendary Canvas, Arena round settings, pixel gifts):
   notices.
 
 Within a scan urgent transactions are sent first. Events that repeat in a transaction share a line ("x12"), and a
