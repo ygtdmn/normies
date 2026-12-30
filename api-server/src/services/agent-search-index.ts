@@ -4,8 +4,8 @@
  * (tokenId, traits) pair the entry is stable for the life of the agent
  * binding. We walk the full binding list on first use, enrich each row
  * with identity (cached), and keep the flat array around for substring
- * filtering. A periodic rebuild picks up newly registered agents; searches
- * keep using the previous list while it runs, and when it fails.
+ * filtering. A search on a list older than five minutes waits for a rebuild,
+ * which picks up newly registered agents; if it fails, the previous list answers.
  */
 
 import { NORMIES_ADDRESS } from "../config.js";
@@ -84,19 +84,17 @@ async function rebuild(): Promise<AgentIndexEntry[]> {
 
 export async function getAgentIndex(): Promise<AgentIndexEntry[]> {
     if (entries && Date.now() < nextBuildAt) return entries;
-    if (!building) {
-        building = rebuild().finally(() => {
+    building ??= rebuild()
+        .catch((err: unknown) => {
+            if (!entries) throw err;
+            nextBuildAt = Date.now() + RETRY_MS;
+            console.error("[ERROR] agent search index:", err);
+            return entries;
+        })
+        .finally(() => {
             building = null;
         });
-        // The first build has callers waiting for its error; after that nobody does, so it is logged here.
-        if (entries) {
-            building.catch((err) => {
-                nextBuildAt = Date.now() + RETRY_MS;
-                console.error("[ERROR] agent search index:", err);
-            });
-        }
-    }
-    return entries ?? building;
+    return building;
 }
 
 /**

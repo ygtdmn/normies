@@ -180,12 +180,11 @@ describe("POST /agents/binding/batch", () => {
 describe("agent name search", () => {
     afterEach(() => vi.useRealTimers());
 
-    it("keeps the previous list while a rebuild runs or fails", async () => {
+    it("is never more than five minutes behind, and keeps the previous list when a rebuild fails", async () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         const { getAgentIndex } = await import("../src/services/agent-search-index.js");
         const list = (agentId: string) => ({ bindings: [{ agentId, tokenId: agentId, registeredBy: ADDRESS, timestamp: "1", txHash: "0x01" }], hasMore: false });
         const ids = async () => (await getAgentIndex()).map((e) => e.agentId);
-        const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
         const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
         // Nothing to fall back on yet: the first build's error reaches the caller.
@@ -194,19 +193,21 @@ describe("agent name search", () => {
         answers["/agent-bindings"] = list("1");
         expect(await ids()).toEqual(["1"]);
 
-        // The rebuild fails: the old list stays, and the next try waits a little.
+        // However long nobody searched, the first search has the agents registered since.
+        pass(3 * 60 * 60_000);
+        answers["/agent-bindings"] = list("2");
+        expect(await ids()).toEqual(["2"]);
+
+        // The rebuild fails: the old list answers, and the next try waits a little.
         pass(5 * 60_000);
         answers["/agent-bindings"] = new Response("busy", { status: 503 });
-        expect(await ids()).toEqual(["1"]);
-        await settle();
-        answers["/agent-bindings"] = list("2");
+        expect(await ids()).toEqual(["2"]);
+        answers["/agent-bindings"] = list("3");
         asked = [];
-        expect(await ids()).toEqual(["1"]);
+        expect(await ids()).toEqual(["2"]);
         expect(asked).toEqual([]);
 
         pass(30_000);
-        expect(await ids()).toEqual(["1"]);
-        await settle();
-        expect(await ids()).toEqual(["2"]);
+        expect(await ids()).toEqual(["3"]);
     });
 });
