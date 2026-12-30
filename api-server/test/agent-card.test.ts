@@ -43,5 +43,6 @@ describe("the on-chain endpoints of a Normie that is not registered as an agent"
 
         // The registration record itself still exists only for registered agents.
         expect((await agents.request("/info/7")).status).toBe(404);
-    });
+        // The first import loads most of the API, which takes a few seconds on a busy machine.
+    }, 20_000);
 });
