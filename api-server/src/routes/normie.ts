@@ -1,4 +1,5 @@
-import { Hono } from "hono";
+import { createHash } from "node:crypto";
+import { type Context, Hono } from "hono";
 import { hexToBytes } from "viem";
 import { parseTokenId } from "../lib/validation.js";
 import { getTokenData, getAllTokenData, getImageData, getTraitsHex } from "../services/token-data.js";
@@ -19,6 +20,7 @@ import {
     getZombieInfo,
 } from "../services/zombie-data.js";
 import { getLegendaryCanvasInfo } from "../services/legendary-canvas-data.js";
+import type { IndexedTokenData } from "../services/ponder-data.js";
 
 const normie = new Hono();
 
@@ -26,75 +28,78 @@ const normie = new Hono();
 //  Bulk original dump (always pre-transform)
 // ──────────────────────────────────────────────
 
-async function getOriginalTokenRows() {
+interface Dump {
+    body: Uint8Array<ArrayBuffer>;
+    etag: string;
+}
+/** The dumps made from a set of rows. The rows are read again every hour, and the dumps go with them. */
+const dumps = new WeakMap<IndexedTokenData[], Map<string, Dump>>();
+
+/** One token of a dump per row. A dump is megabytes, so it is made once; who still has the same one gets a 304. */
+async function sendDump(c: Context, name: string, toToken: (row: IndexedTokenData) => unknown) {
     const rows = await getAllTokenData();
-    return rows.map((row) => {
-        const imageData = hexToBytes(row.rawImageData);
-        return {
-            tokenId: row.tokenId,
-            rawImageData: row.rawImageData,
-            pixelCount: countPixels(imageData),
-            traits: decodeTraits(row.traitsHex),
-            blockNumber: row.blockNumber,
-            timestamp: row.timestamp,
-            txHash: row.txHash,
-        };
-    });
+    let made = dumps.get(rows);
+    if (!made) dumps.set(rows, (made = new Map()));
+    let dump = made.get(name);
+    if (!dump) {
+        const body = Buffer.from(JSON.stringify({ count: rows.length, tokens: rows.map(toToken) }));
+        dump = { body, etag: `"${createHash("sha256").update(body).digest("base64url")}"` };
+        made.set(name, dump);
+    }
+
+    c.header("ETag", dump.etag);
+    // A proxy that compresses the answer marks its tag as weak: W/"...".
+    const known = c.req.header("If-None-Match")?.split(",").map((tag) => tag.trim().replace(/^W\//, ""));
+    if (known?.includes(dump.etag)) return c.body(null, 304);
+    return c.body(dump.body, 200, { "Content-Type": "application/json" });
 }
 
-normie.get("/all/original", async (c) => {
-    const tokens = await getOriginalTokenRows();
-    return c.json({ count: tokens.length, tokens });
+const originalToken = (row: IndexedTokenData) => ({
+    tokenId: row.tokenId,
+    rawImageData: row.rawImageData,
+    pixelCount: countPixels(hexToBytes(row.rawImageData)),
+    traits: decodeTraits(row.traitsHex),
+    blockNumber: row.blockNumber,
+    timestamp: row.timestamp,
+    txHash: row.txHash,
 });
 
-normie.get("/all/original/data", async (c) => {
-    const tokens = await getOriginalTokenRows();
-    return c.json({ count: tokens.length, tokens });
-});
+normie.get("/all/original", (c) => sendDump(c, "data", originalToken));
 
-normie.get("/all/original/traits", async (c) => {
-    const tokens = (await getAllTokenData()).map((row) => ({
+normie.get("/all/original/data", (c) => sendDump(c, "data", originalToken));
+
+normie.get("/all/original/traits", (c) =>
+    sendDump(c, "traits", (row) => ({
         tokenId: row.tokenId,
         traits: decodeTraits(row.traitsHex),
         blockNumber: row.blockNumber,
         timestamp: row.timestamp,
         txHash: row.txHash,
-    }));
-    return c.json({ count: tokens.length, tokens });
-});
+    })),
+);
 
-normie.get("/all/original/traits/binary", async (c) => {
-    const tokens = (await getAllTokenData()).map((row) => ({
+normie.get("/all/original/traits/binary", (c) =>
+    sendDump(c, "traits/binary", (row) => ({
         tokenId: row.tokenId,
         traitsHex: row.traitsHex,
         blockNumber: row.blockNumber,
         timestamp: row.timestamp,
         txHash: row.txHash,
-    }));
-    return c.json({ count: tokens.length, tokens });
+    })),
+);
+
+const originalBitmap = (row: IndexedTokenData) => ({
+    tokenId: row.tokenId,
+    rawImageData: row.rawImageData,
+    pixelCount: countPixels(hexToBytes(row.rawImageData)),
+    blockNumber: row.blockNumber,
+    timestamp: row.timestamp,
+    txHash: row.txHash,
 });
 
-async function getOriginalBitmapRows() {
-    const rows = await getAllTokenData();
-    return rows.map((row) => ({
-        tokenId: row.tokenId,
-        rawImageData: row.rawImageData,
-        pixelCount: countPixels(hexToBytes(row.rawImageData)),
-        blockNumber: row.blockNumber,
-        timestamp: row.timestamp,
-        txHash: row.txHash,
-    }));
-}
+normie.get("/all/original/pixels", (c) => sendDump(c, "pixels", originalBitmap));
 
-normie.get("/all/original/pixels", async (c) => {
-    const tokens = await getOriginalBitmapRows();
-    return c.json({ count: tokens.length, tokens });
-});
-
-normie.get("/all/original/canvas", async (c) => {
-    const tokens = await getOriginalBitmapRows();
-    return c.json({ count: tokens.length, tokens });
-});
+normie.get("/all/original/canvas", (c) => sendDump(c, "pixels", originalBitmap));
 
 // ──────────────────────────────────────────────
 //  Ownership (Ponder indexer-backed)
