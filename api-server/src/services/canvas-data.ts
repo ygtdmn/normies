@@ -223,40 +223,44 @@ export async function getCanvasStatus(): Promise<CanvasStatus> {
     if (canvasStatusCache && canvasStatusCache.expiresAt > Date.now()) {
         return canvasStatusCache.value;
     }
+    try {
+        const value = await readCanvasStatus();
+        canvasStatusCache = { value, expiresAt: Date.now() + CANVAS_STATUS_CACHE_TTL_MS };
+        return value;
+    } catch (err) {
+        if (!canvasStatusCache) throw err;
+        // The last status that was read beats none; the next request reads again.
+        console.error("[ERROR] canvas status:", err);
+        return canvasStatusCache.value;
+    }
+}
 
+/** Reads the status in full or throws: a failed read must not pass for a price of 0 or an open market. */
+async function readCanvasStatus(): Promise<CanvasStatus> {
     // Burn config lives on whichever canvas is live: V2 once the market stack is deployed.
     const canvasAddress = (PIXEL_MARKET_ENABLED ? CANVAS_V2_ADDRESS : CANVAS_ADDRESS)!;
-    const results = await publicClient.multicall({
+    const [paused, maxBurnPercent] = await publicClient.multicall({
+        allowFailure: false,
         contracts: [
             { address: canvasAddress, abi: CanvasABI, functionName: "paused" },
             { address: canvasAddress, abi: CanvasABI, functionName: "maxBurnPercent" },
-            { address: canvasAddress, abi: CanvasABI, functionName: "tierThresholds", args: [0n] },
-            { address: canvasAddress, abi: CanvasABI, functionName: "tierThresholds", args: [1n] },
-            { address: canvasAddress, abi: CanvasABI, functionName: "tierMinPercents", args: [0n] },
-            { address: canvasAddress, abi: CanvasABI, functionName: "tierMinPercents", args: [1n] },
-            { address: canvasAddress, abi: CanvasABI, functionName: "tierMinPercents", args: [2n] },
         ],
     });
+    const [thresholds, minPercents] = PIXEL_MARKET_ENABLED
+        ? // Canvas V2 has any number of tiers and returns them in one call.
+          await publicClient.readContract({ address: canvasAddress, abi: CanvasABI, functionName: "burnTiers" })
+        : await readV1Tiers(canvasAddress);
 
     const status: CanvasStatus = {
-        paused: (results[0].result as boolean) ?? false,
-        maxBurnPercent: Number(results[1].result ?? 0n),
-        tierThresholds: [Number(results[2].result ?? 0n), Number(results[3].result ?? 0n)],
-        tierMinPercents: [Number(results[4].result ?? 0n), Number(results[5].result ?? 0n), Number(results[6].result ?? 0n)],
+        paused,
+        maxBurnPercent: Number(maxBurnPercent),
+        tierThresholds: thresholds.map(Number),
+        tierMinPercents: minPercents.map(Number),
     };
-    if (PIXEL_MARKET_ENABLED) {
-        // Canvas V2 has any number of tiers and returns them in one call.
-        const [thresholds, minPercents] = (await publicClient.readContract({
-            address: canvasAddress,
-            abi: CanvasABI,
-            functionName: "burnTiers",
-        })) as readonly [readonly bigint[], readonly bigint[]];
-        status.tierThresholds = thresholds.map(Number);
-        status.tierMinPercents = minPercents.map(Number);
-    }
 
     if (PIXEL_MARKET_ENABLED) {
         const extra = await publicClient.multicall({
+            allowFailure: false,
             contracts: [
                 { address: CANVAS_V2_ADDRESS!, abi: CanvasABI, functionName: "enlargePrice", args: [50n] },
                 { address: CANVAS_V2_ADDRESS!, abi: CanvasABI, functionName: "enlargePrice", args: [60n] },
@@ -274,21 +278,34 @@ export async function getCanvasStatus(): Promise<CanvasStatus> {
             canvasAddress: CANVAS_V2_ADDRESS!,
             marketAddress: MARKET_ADDRESS!,
             enlargePrices: {
-                "50": Number(extra[0].result ?? 0n),
-                "60": Number(extra[1].result ?? 0n),
-                "70": Number(extra[2].result ?? 0n),
-                "80": Number(extra[3].result ?? 0n),
+                "50": Number(extra[0]),
+                "60": Number(extra[1]),
+                "70": Number(extra[2]),
+                "80": Number(extra[3]),
             },
-            blankCanvasPrice: Number(extra[4].result ?? 0n),
-            treasury: (extra[5].result as string) ?? ZERO_ADDRESS,
+            blankCanvasPrice: Number(extra[4]),
+            treasury: extra[5],
             market: {
-                paused: (extra[6].result as boolean) ?? true,
-                feeBps: Number(extra[7].result ?? 0),
-                revenueShareBps: Number(extra[8].result ?? 0),
+                paused: extra[6],
+                feeBps: extra[7],
+                revenueShareBps: extra[8],
             },
         };
     }
-
-    canvasStatusCache = { value: status, expiresAt: Date.now() + CANVAS_STATUS_CACHE_TTL_MS };
     return status;
+}
+
+/** The original canvas has exactly three tiers. */
+async function readV1Tiers(address: `0x${string}`) {
+    const tiers = await publicClient.multicall({
+        allowFailure: false,
+        contracts: [
+            { address, abi: CanvasABI, functionName: "tierThresholds", args: [0n] },
+            { address, abi: CanvasABI, functionName: "tierThresholds", args: [1n] },
+            { address, abi: CanvasABI, functionName: "tierMinPercents", args: [0n] },
+            { address, abi: CanvasABI, functionName: "tierMinPercents", args: [1n] },
+            { address, abi: CanvasABI, functionName: "tierMinPercents", args: [2n] },
+        ],
+    });
+    return [tiers.slice(0, 2), tiers.slice(2)] as const;
 }
