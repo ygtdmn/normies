@@ -181,6 +181,8 @@ batch() {
       tx "$PIXELS|setMoverRoles(address,uint8)|$(v3 skins)|4"
       tx "$PIXELS|setMoverRoles(address,uint8)|$V2_QUEUE|0"
       tx "$PIXELS|setMoverRoles(address,uint8)|$V2_SKINS|0"
+      # The v2 storage needed its role until moveFunds; it holds nothing now.
+      tx "$PIXELS|setMoverRoles(address,uint8)|$V2_STORE|0"
       # Roles copied from v2: operator (8) and guardian (1) on the Arena, sponsor (16) and guardian on the Queue,
       # guardian on the Skins. Read from the v2 contracts, not typed in.
       while read -r a r; do [ -n "${a:-}" ] && tx "$(v3 arena)|grantRoles(address,uint256)|$a|$r"; done <<< "$arena_roles"
@@ -228,7 +230,7 @@ ids() {
   local balance_ids purchase_ids
   balance_ids=$(v2_ids "Deposited(uint256 indexed,address indexed,uint256)" 1) || { echo "  could not read the deposits; no list written" >&2; exit 1; }
   purchase_ids=$(v2_ids "SkinPurchased(uint256 indexed,uint256 indexed,address indexed,uint256)" 2) || { echo "  could not read the purchases; no list written" >&2; exit 1; }
-  local sum=0 id b
+  local sum=0 id b burned
   for id in ${balance_ids//,/ }; do b=$(num $V2_STORE "balanceOf(uint256)(uint256)" "$id"); sum=$((sum + b)); done
   echo "  Normies ever deposited to: $(tr , '\n' <<< "$balance_ids" | grep -c . || true), balances now $sum, v2 totalAllocated $(num $V2_STORE "totalAllocated()(uint256)")"
   echo "  Normies with purchases:    $(tr , '\n' <<< "$purchase_ids" | grep -c . || true), v2 purchaseCount $(num $V2_STORE "purchaseCount()(uint256)")"
@@ -237,7 +239,9 @@ ids() {
   # A burned Normie with a v2 balance blocks moveFunds once anyone clears it on v3: rescue it on v2 first.
   for id in ${balance_ids//,/ }; do
     b=$(num $V2_STORE "balanceOf(uint256)(uint256)" "$id")
-    [ "$b" != "0" ] && [ "$(c $V2_STORE "isBurned(uint256)(bool)" "$id")" = "true" ] && echo "  WARNING: Normie $id is burned and holds $b on v2: rescue it on v2 before migrate" >&2
+    [ "$b" != "0" ] || continue
+    burned=$(c $V2_STORE "isBurned(uint256)(bool)" "$id")
+    [ "$burned" = "true" ] && echo "  WARNING: Normie $id is burned and holds $b on v2: rescue it on v2 before migrate" >&2
   done
   echo "$balance_ids" > "$DIR/balance-ids"
   echo "$purchase_ids" > "$DIR/purchase-ids"
@@ -275,7 +279,8 @@ migrate() {
 check() {
   say "check"
   local s; s=$(v3 store)
-  local bad=0 id b2 b3
+  # Every value is read into a variable first: a read that fails stops the script here instead of comparing "".
+  local bad=0 id b3 k role v2_role purchases v2_purchases lock
   ok() { printf '  ok   %s\n' "$*"; }
   no() { printf '  FAIL %s\n' "$*"; bad=1; }
   [ "$(c "$(v3 migrator)" "finished()(bool)")" = "true" ] && ok "migrator finished" || no "migrator not finished"
@@ -283,18 +288,24 @@ check() {
   local alloc pooled ledger
   alloc=$(num "$s" "totalAllocated()(uint256)"); pooled=$(num "$s" "totalPooled()(uint256)"); ledger=$(num $PIXELS "balanceOf(address)(uint256)" "$s")
   [ "$ledger" -ge $((alloc + pooled)) ] && ok "v3 backing: ledger $ledger >= allocated $alloc + pooled $pooled" || no "v3 ledger $ledger < $alloc + $pooled"
-  [ "$(num $PIXELS "moverRoles(address)(uint8)" "$s")" != "0" ] && ok "v3 storage can pay out (ledger role)" || no "v3 storage has no ledger role"
-  [ "$(num "$s" "purchaseCount()(uint256)")" = "$(num $V2_STORE "purchaseCount()(uint256)")" ] && ok "purchases $(num "$s" "purchaseCount()(uint256)")" || no "purchase counts differ"
+  role=$(num $PIXELS "moverRoles(address)(uint8)" "$s")
+  [ "$role" = "4" ] && ok "v3 storage can pay out (ledger role 4)" || no "v3 storage has ledger role $role, not 4"
+  purchases=$(num "$s" "purchaseCount()(uint256)"); v2_purchases=$(num $V2_STORE "purchaseCount()(uint256)")
+  [ "$purchases" = "$v2_purchases" ] && ok "purchases $purchases" || no "purchase counts differ: v3 $purchases, v2 $v2_purchases"
   [ "$(num "$s" "currentRound()(uint256)")" = "0" ] && ok "v3 has not started a round" || no "v3 already started round $(num "$s" "currentRound()(uint256)")"
   echo "  registered on v3: $(num "$s" "registeredCount()(uint256)") (v2 tail $(num $V2_STORE "tail()(uint64)"))"
   echo "  round 1 pool on v3: $(num "$s" "poolOf(uint256)(uint256)" 1)"
+  v2_role=$(num $PIXELS "moverRoles(address)(uint8)" $V2_STORE)
+  echo "  v2 storage ledger role: $v2_role (4 until the open batch, then 0)"
   for id in $(tr , ' ' < "$DIR/balance-ids"); do
     b3=$(num "$s" "balanceOf(uint256)(uint256)" "$id")
     [ "$b3" = "0" ] && continue
     printf '  Normie %-5s v3 balance %s\n' "$id" "$b3"
   done
   for k in store arena queue skins; do
-    [ "$(c "$(v3 $k)" "rescueLocked()(uint256)" 2>/dev/null | awk '{print $1}')" != "0" ] && ok "$k: deployer rescue locked" || no "$k: deployer rescue NOT locked"
+    lock=$(num "$(v3 $k)" "rescueLocked()(uint256)")
+    # Bit 1 is the deployer's access; other bits lock other things.
+    [ $((lock & 1)) = 1 ] && ok "$k: deployer rescue locked" || no "$k: deployer rescue NOT locked"
   done
   [ $bad = 0 ] || { echo "checks failed" >&2; exit 1; }
 }

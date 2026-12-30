@@ -135,6 +135,9 @@ Every Normies contract is owned by the Admin Safe
 (3-of-5, other signers) holds GUARDIAN and CONFIG on the Pixel Market contracts and can never grant roles or withdraw
 ETH or #PIXEL. The revenue share job's key holds POSTER on the pool and nothing else.
 
+`script/check-ownership.sh` reads the owner and the rescue lock of every contract in the
+[table below](#deployed-contracts-ethereum-mainnet) from the chain and fails on any that differs.
+
 ## API Server
 
 Off-chain API (`api-server/`) built with Hono + viem that reads token data directly from the Normies and NormiesStorage
