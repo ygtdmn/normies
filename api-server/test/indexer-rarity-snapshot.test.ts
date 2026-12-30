@@ -31,7 +31,12 @@ beforeEach(() => {
         latestTransformBitmap: tokenId === 1n ? bitmap("ffff") : null, gridSize: tokenId === 1n ? 60 : 40, baseCleared: tokenId === 1n, ...at,
     })));
     const zombie = { isZombie: true, attributesJson: '{"trait_type":"Type","value":"Zombie"}', qualifyingWallet: OWNER, ...at };
-    seed(schema.zombieTokenState, [{ tokenId: 2n, bitmap: bitmap("7"), ...zombie }, { tokenId: 3n, bitmap: bitmap("0"), ...zombie }]);
+    seed(schema.zombieTokenState, [
+        { tokenId: 2n, bitmap: bitmap("7"), ...zombie },
+        { tokenId: 3n, bitmap: bitmap("0"), ...zombie },
+        // Not a Zombie (yet): its own art counts.
+        { tokenId: 4n, bitmap: bitmap("1"), ...zombie, isZombie: false },
+    ]);
     seed(schema.legendaryCanvasTrait, [{ tokenId: 4n, isLegendary: true, artistName: "An artist", operator: OWNER, ...at }]);
     const tokenContract = NORMIES_ADDRESS.toLowerCase();
     seed(schema.agentBinding, [
