@@ -145,21 +145,21 @@ function emptyLegendaryCanvasState(tokenId: bigint): Record<string, unknown> {
 
 function buildBurnSummaries(
   commitments: Array<{
+    id: string;
     receiverTokenId: bigint;
     tokenCount: number;
-    txHash: `0x${string}`;
   }>,
   burnedTokens: Array<{
     tokenId: bigint;
-    txHash: `0x${string}`;
+    commitmentId: string | null;
   }>,
 ) {
-  const burnedByTx = new Map<string, bigint[]>();
+  const burnedByCommitment = new Map<string, bigint[]>();
   for (const row of burnedTokens) {
-    const key = row.txHash.toLowerCase();
-    const rows = burnedByTx.get(key) ?? [];
+    if (row.commitmentId === null) continue;
+    const rows = burnedByCommitment.get(row.commitmentId) ?? [];
     rows.push(row.tokenId);
-    burnedByTx.set(key, rows);
+    burnedByCommitment.set(row.commitmentId, rows);
   }
 
   const receiverBurnedTokens = new Map<bigint, bigint[]>();
@@ -168,7 +168,7 @@ function buildBurnSummaries(
     const receiverId = commitment.receiverTokenId;
     directCounts.set(receiverId, (directCounts.get(receiverId) ?? 0) + commitment.tokenCount);
 
-    const tokenIds = burnedByTx.get(commitment.txHash.toLowerCase()) ?? [];
+    const tokenIds = burnedByCommitment.get(commitment.id) ?? [];
     if (tokenIds.length > 0) {
       const rows = receiverBurnedTokens.get(receiverId) ?? [];
       rows.push(...tokenIds);
@@ -268,6 +268,7 @@ function buildHistoricalCanvasStates(
     blockNumber: bigint;
     timestamp: bigint;
     txHash: `0x${string}`;
+    logIndex: number;
   }>,
   commitments: Array<{
     receiverTokenId: bigint;
@@ -863,11 +864,10 @@ app.get("/burns/:commitId", async (c) => {
 
   if (!commitment) return c.json({ error: "Commitment not found" }, 404);
 
-  // Join burned tokens by txHash (Transfer events in the same tx as BurnCommitted)
   const tokens = await db
     .select()
     .from(schema.burnedToken)
-    .where(eq(schema.burnedToken.txHash, commitment.txHash))
+    .where(eq(schema.burnedToken.commitmentId, commitment.id))
     .orderBy(asc(schema.burnedToken.tokenId));
 
   const serialized = serializeBigints(commitment);
@@ -956,11 +956,10 @@ app.get("/burned-tokens/:tokenId", async (c) => {
 
   if (!row) return c.json({ error: "Token not found in burn records" }, 404);
 
-  // Find the associated burn commitment via txHash
-  const [commitment] = await db
+  const [commitment] = row.commitmentId === null ? [] : await db
     .select()
     .from(schema.burnCommitment)
-    .where(eq(schema.burnCommitment.txHash, row.txHash))
+    .where(eq(schema.burnCommitment.id, row.commitmentId))
     .limit(1);
 
   return c.json({
@@ -972,6 +971,14 @@ app.get("/burned-tokens/:tokenId", async (c) => {
 // ──────────────────────────────────────────────
 //  Transforms
 // ──────────────────────────────────────────────
+
+const TRANSFORM_ORDER = [
+  schema.pixelTransform.timestamp,
+  schema.pixelTransform.blockNumber,
+  schema.pixelTransform.logIndex,
+];
+const OLDEST_TRANSFORMS = TRANSFORM_ORDER.map((column) => asc(column));
+const NEWEST_TRANSFORMS = TRANSFORM_ORDER.map((column) => desc(column));
 
 app.get("/transforms", async (c) => {
   const { limit, offset } = parsePagination(c);
@@ -999,27 +1006,27 @@ app.get("/transforms", async (c) => {
           .select()
           .from(schema.pixelTransform)
           .where(gt(schema.pixelTransform.timestamp, afterTimestamp))
-          .orderBy(asc(schema.pixelTransform.timestamp), asc(schema.pixelTransform.blockNumber))
+          .orderBy(...OLDEST_TRANSFORMS)
           .limit(limit + 1)
           .offset(offset)
       : await db
           .select()
           .from(schema.pixelTransform)
           .where(gt(schema.pixelTransform.timestamp, afterTimestamp))
-          .orderBy(desc(schema.pixelTransform.timestamp), desc(schema.pixelTransform.blockNumber))
+          .orderBy(...NEWEST_TRANSFORMS)
           .limit(limit + 1)
           .offset(offset)
     : sort === "asc"
       ? await db
           .select()
           .from(schema.pixelTransform)
-          .orderBy(asc(schema.pixelTransform.timestamp), asc(schema.pixelTransform.blockNumber))
+          .orderBy(...OLDEST_TRANSFORMS)
           .limit(limit + 1)
           .offset(offset)
       : await db
           .select()
           .from(schema.pixelTransform)
-          .orderBy(desc(schema.pixelTransform.timestamp), desc(schema.pixelTransform.blockNumber))
+          .orderBy(...NEWEST_TRANSFORMS)
           .limit(limit + 1)
           .offset(offset);
 
@@ -1054,7 +1061,7 @@ app.get("/transforms/:tokenId", async (c) => {
     .where(eq(schema.pixelTransform.tokenId, tokenId))
     .orderBy(
       newestFirst ? desc(schema.pixelTransform.blockNumber) : asc(schema.pixelTransform.blockNumber),
-      newestFirst ? desc(schema.pixelTransform.id) : asc(schema.pixelTransform.id),
+      newestFirst ? desc(schema.pixelTransform.logIndex) : asc(schema.pixelTransform.logIndex),
     )
     .limit(limit)
     .offset(offset);
@@ -1075,7 +1082,7 @@ app.get("/transforms/:tokenId/latest", async (c) => {
     .select()
     .from(schema.pixelTransform)
     .where(eq(schema.pixelTransform.tokenId, tokenId))
-    .orderBy(desc(schema.pixelTransform.blockNumber))
+    .orderBy(desc(schema.pixelTransform.blockNumber), desc(schema.pixelTransform.logIndex))
     .limit(1);
 
   if (!row) return c.json({ error: "No transforms found for this token" }, 404);
@@ -1091,7 +1098,7 @@ app.get("/transforms/:tokenId/:index", async (c) => {
     .select()
     .from(schema.pixelTransform)
     .where(eq(schema.pixelTransform.tokenId, tokenId))
-    .orderBy(asc(schema.pixelTransform.blockNumber), asc(schema.pixelTransform.id))
+    .orderBy(asc(schema.pixelTransform.blockNumber), asc(schema.pixelTransform.logIndex))
     .limit(1)
     .offset(index);
 

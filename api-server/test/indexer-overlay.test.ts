@@ -130,6 +130,7 @@ describe("TransformedImageDataSet", () => {
             blockNumber: 100n,
             timestamp: 1_700_000_000n,
             txHash: TX_A,
+            logIndex: 1,
         });
         expect(row("canvasTokenState", TOKEN)).toMatchObject({
             customized: true,

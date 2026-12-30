@@ -115,12 +115,16 @@ export const burnedToken = onchainTable(
   "burned_token",
   (t) => ({
     tokenId: t.bigint().primaryKey(),
+    // The burn_commitment it was burned for; null when its owner burned it without the canvas.
+    commitmentId: t.text(),
     txHash: t.hex().notNull(),
     blockNumber: t.bigint().notNull(),
     timestamp: t.bigint().notNull(),
+    logIndex: t.integer().notNull(),
   }),
   (table) => ({
     txHashIdx: index().on(table.txHash),
+    commitmentIdx: index().on(table.commitmentId),
   }),
 );
 
@@ -140,6 +144,8 @@ export const pixelTransform = onchainTable(
     blockNumber: t.bigint().notNull(),
     timestamp: t.bigint().notNull(),
     txHash: t.hex().notNull(),
+    // Versions of a token are counted by (blockNumber, logIndex). 0 for the V1 direct writes, which have no log.
+    logIndex: t.integer().notNull(),
   }),
   (table) => ({
     tokenIdx: index().on(table.tokenId),
@@ -258,6 +264,7 @@ export const revshareRelease = onchainTable("revshare_release", (t) => ({
 
 export const revshareStats = onchainTable("revshare_stats", (t) => ({
   id: t.text().primaryKey(),
+  // Epochs ever posted, cancelled ones included: the length of /revshare/epochs. allocatedWei leaves cancelled ones out.
   epochs: t.integer().notNull().default(0),
   allocatedWei: t.bigint().notNull().default(0n),
   claimedWei: t.bigint().notNull().default(0n),
@@ -307,6 +314,8 @@ export const marketFill = onchainTable(
     pricePerPixel: t.bigint().notNull(),
     grossWei: t.bigint().notNull(),
     feeWei: t.bigint().notNull(),
+    // The revenue pool's part of feeWei, at the share in force when it filled.
+    revenueShareWei: t.bigint().notNull(),
     blockNumber: t.bigint().notNull(),
     timestamp: t.bigint().notNull(),
     txHash: t.hex().notNull(),

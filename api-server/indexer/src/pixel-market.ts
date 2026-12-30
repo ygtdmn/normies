@@ -27,6 +27,7 @@ import {
   type EventMeta,
   type IndexingContext,
 } from "./lib/canvas-state.js";
+import { claimBurnedTokens } from "./lib/burns.js";
 
 // ──────────────────────────────────────────────
 //  Pixel Market (V2 stack) handlers: ledger, canvas V2, storage V2, market.
@@ -34,6 +35,8 @@ import {
 // ──────────────────────────────────────────────
 
 const GLOBAL_ID = "global";
+/** What the market contract starts with. */
+const DEFAULT_REVENUE_SHARE_BPS = 5000;
 const REASONS = ["migration", "burnReward", "burnTransfer", "deposit", "withdraw", "spend"] as const;
 const SOURCES = ["wallet", "attached"] as const;
 
@@ -124,7 +127,7 @@ async function patchMarketStats(
     fills: existing?.fills ?? 0,
     listings: existing?.listings ?? 0,
     feeBps: existing?.feeBps ?? 1000,
-    revenueShareBps: existing?.revenueShareBps ?? 5000,
+    revenueShareBps: existing?.revenueShareBps ?? DEFAULT_REVENUE_SHARE_BPS,
     paused: existing?.paused ?? true,
   };
   const next = { ...current, ...patch(current), id: GLOBAL_ID, blockNumber: meta.blockNumber, timestamp: meta.timestamp };
@@ -296,6 +299,7 @@ ponder.on("NormiesCanvasV2:BurnCommitted", async ({ event, context }) => {
     txHash: event.transaction.hash,
     revealed: false,
   });
+  await claimBurnedTokens(context, `2-${commitId}`, Number(tokenCount), event.transaction.hash);
 });
 
 // Attached balances come from the ledger's AttachedChanged, so a V2 reveal only
@@ -360,6 +364,7 @@ ponder.on("NormiesCanvasStorageV2:TransformedImageDataSet", async ({ event, cont
   const state = await context.db.find(canvasTokenState, { tokenId });
   const base = await baseBitmap(context, tokenId, gridSize, state?.baseCleared ?? false);
   const newPixelCount = base ? countPixels(compositeBytes(base, bytes), gridSize) : locked;
+  const logIndex = Number(event.log.logIndex);
 
   await context.db
     .insert(pixelTransform)
@@ -375,6 +380,7 @@ ponder.on("NormiesCanvasStorageV2:TransformedImageDataSet", async ({ event, cont
       blockNumber: event.block.number,
       timestamp: event.block.timestamp,
       txHash: event.transaction.hash,
+      logIndex,
     })
     .onConflictDoUpdate({
       transformBitmap: bitmap,
@@ -382,6 +388,7 @@ ponder.on("NormiesCanvasStorageV2:TransformedImageDataSet", async ({ event, cont
       newPixelCount,
       gridSize,
       cleared: false,
+      logIndex,
     });
 
   await upsertCanvasState(
@@ -399,6 +406,7 @@ ponder.on("NormiesCanvasStorageV2:TransformCleared", async ({ event, context }) 
   const state = await context.db.find(canvasTokenState, { tokenId });
   const gridSize = state?.gridSize ?? 40;
   const base = await baseBitmap(context, tokenId, gridSize, state?.baseCleared ?? false);
+  const logIndex = Number(event.log.logIndex);
 
   await context.db
     .insert(pixelTransform)
@@ -414,8 +422,9 @@ ponder.on("NormiesCanvasStorageV2:TransformCleared", async ({ event, context }) 
       blockNumber: event.block.number,
       timestamp: event.block.timestamp,
       txHash: event.transaction.hash,
+      logIndex,
     })
-    .onConflictDoNothing();
+    .onConflictDoUpdate({ logIndex });
 
   await upsertCanvasState(
     context,
@@ -450,6 +459,7 @@ ponder.on("NormiesCanvasV2:PixelsTransformed", async ({ event, context }) => {
       blockNumber: event.block.number,
       timestamp: event.block.timestamp,
       txHash: event.transaction.hash,
+      logIndex: Number(event.log.logIndex),
     });
   }
   await upsertCanvasState(
@@ -532,6 +542,8 @@ ponder.on("NormiesPixelMarket:ListingFilled", async ({ event, context }) => {
   const { listingId, buyer, seller, amount, remaining, grossWei, feeWei } = event.args;
   const meta = eventMeta(event);
   const listing = await context.db.find(marketListing, { listingId });
+  const stats = await context.db.find(marketStats, { id: GLOBAL_ID });
+  const revenueShareBps = BigInt(stats?.revenueShareBps ?? DEFAULT_REVENUE_SHARE_BPS);
 
   await context.db.update(marketListing, { listingId }).set({
     remaining: Number(remaining),
@@ -550,6 +562,7 @@ ponder.on("NormiesPixelMarket:ListingFilled", async ({ event, context }) => {
     pricePerPixel: listing?.pricePerPixel ?? grossWei / BigInt(amount),
     grossWei,
     feeWei,
+    revenueShareWei: (feeWei * revenueShareBps) / 10_000n,
     blockNumber: meta.blockNumber,
     timestamp: meta.timestamp,
     txHash: meta.txHash,
