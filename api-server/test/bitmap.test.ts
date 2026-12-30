@@ -1,3 +1,4 @@
+import "./helpers/env.js";
 import { describe, expect, it } from "vitest";
 import {
     bytesForGrid,

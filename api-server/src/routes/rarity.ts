@@ -191,14 +191,15 @@ function parseBlockNumber(raw: string): { value: bigint } | { error: string } {
     return { value };
 }
 
-async function resolveHolder(raw: string): Promise<{ address: string; ens: string | null } | { error: string; status: 400 | 404 }> {
+async function resolveHolder(raw: string): Promise<{ address: string; ens: string | null } | { error: string; status: 400 | 404 | 502 }> {
     if (raw.endsWith(".eth")) {
         const res = await fetch(`https://api.ensideas.com/ens/resolve/${encodeURIComponent(raw)}`, {
             signal: AbortSignal.timeout(10_000),
         }).catch(() => null);
-        if (!res?.ok) return { error: "ENS resolution failed", status: 404 };
-        const data = await res.json().catch(() => null) as { address?: string } | null;
-        if (!data?.address) return { error: "ENS name not found", status: 404 };
+        const data = res?.ok ? await res.json().catch(() => null) as { address?: string } | null : null;
+        // Not a 404: that would be cached as "no such name".
+        if (!data) return { error: "ENS resolution failed", status: 502 };
+        if (!data.address) return { error: "ENS name not found", status: 404 };
         return { address: data.address.toLowerCase(), ens: raw };
     }
 
