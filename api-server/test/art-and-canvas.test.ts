@@ -175,6 +175,21 @@ it("the agent search reads the traits of a page of agents at once", async () => 
     expect(asked.filter((path) => path.startsWith("/token-data/"))).toEqual(Array(3).fill("/token-data/batch"));
 });
 
+it("the agent search reads the traits one by one when they cannot be had at once", async () => {
+    const bindings = ["1", "2"].map((tokenId) => ({ agentId: tokenId, tokenId, registeredBy: TREASURY, timestamp: "1", txHash: "0x01" }));
+    for (const { tokenId } of bindings) {
+        normieIs(Number(tokenId), "80");
+        const row = answers[`/token-data/${tokenId}`];
+        answers[`/token-data/${tokenId}`] = (url: URL) => (url.pathname.endsWith("/batch") ? busy() : row);
+    }
+    answers["/agent-bindings"] = { bindings, hasMore: false };
+    const name = (await get("/agents/identity/1")).body.name as string;
+    const { items } = (await get(`/agents/search?q=${encodeURIComponent(name)}`)).body;
+    expect(items.map((item: { tokenId: string }) => item.tokenId)).toContain("1");
+    expect(asked).toContain("/token-data/batch");
+    expect(asked).toContain("/token-data/2");
+});
+
 it("the persona counts every version, not one page of them", async () => {
     normieIs(0, "80", { customized: true, latestTransformBitmap: bitmap("40") });
     const all = Array.from({ length: 230 }, (_, i) => ({ id: String(i), changeCount: 1, newPixelCount: 1 }));
