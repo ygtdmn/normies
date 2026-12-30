@@ -71,6 +71,13 @@ export const onchainTable = (name: string, columns: (t: unknown) => Record<strin
     return table;
 };
 
+/** The one SQL expression read per row: how many bits of a hex column are on. */
+const isBitCount = (value: unknown): value is Sql => (value as Partial<Sql>).text?.includes("bit_count(") ?? false;
+function bitCount({ columns: [column] }: Sql, row: Joined): Value {
+    const hex = read(row, column) as string | null;
+    return hex && [...hex.slice(2)].reduce((sum, digit) => sum + Number.parseInt(digit, 16).toString(2).replaceAll("0", "").length, 0);
+}
+
 const isColumn = (value: unknown): value is Column => typeof value === "object" && value !== null && "primaryKey" in value;
 const read = (row: Joined, value: unknown) => (isColumn(value) ? (row[value.table]?.[value.name] as Value) : (value as Value));
 const compare = (a: Value, b: Value) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
@@ -122,7 +129,7 @@ function select(fields?: Record<string, unknown>) {
         }
         if (where) rows = rows.filter(where);
 
-        if (fields && Object.values(fields).some((f) => !isColumn(f) && !(f as object)[TABLE as never])) {
+        if (fields && Object.values(fields).some((f) => !isColumn(f) && !isBitCount(f) && !(f as object)[TABLE as never])) {
             const groups = new Map<Value, Joined[]>(groupBy ? [] : [[null, rows]]);
             if (groupBy) for (const row of rows) groups.set(read(row, groupBy), [...(groups.get(read(row, groupBy)) ?? []), row]);
             return [...groups.values()].map((group) =>
@@ -144,7 +151,10 @@ function select(fields?: Record<string, unknown>) {
         return rows.slice(offset, offset + limit).map((row) =>
             fields
                 ? Object.fromEntries(
-                      Object.entries(fields).map(([key, f]) => [key, isColumn(f) ? read(row, f) : { ...row[(f as Table)[TABLE]] }]),
+                      Object.entries(fields).map(([key, f]) => [
+                          key,
+                          isColumn(f) ? read(row, f) : isBitCount(f) ? bitCount(f, row) : { ...row[(f as Table)[TABLE]] },
+                      ]),
                   )
                 : { ...row[base[TABLE]] },
         );

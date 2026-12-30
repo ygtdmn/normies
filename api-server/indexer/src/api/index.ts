@@ -2,7 +2,7 @@ import { db } from "ponder:api";
 import schema from "ponder:schema";
 import { Hono } from "hono";
 import { queryInt } from "./query.js";
-import { eq, desc, count, asc, and, gt, lt, lte, inArray } from "ponder";
+import { eq, desc, count, asc, and, gt, lt, lte, inArray, sql } from "ponder";
 import pg from "pg";
 import pixelMarketApi from "./pixel-market.js";
 import revshareApi from "./revshare.js";
@@ -1266,7 +1266,46 @@ app.get("/stats", async (c) => {
 //  Rarity Snapshot
 // ──────────────────────────────────────────────
 
+/** "On" pixels of a 40x40 bitmap, counted in the database. */
+const pixelsOf = (bitmap: typeof schema.tokenData.rawImageData | typeof schema.zombieTokenState.bitmap) =>
+  sql<number | null>`bit_count(decode(substr(${bitmap}, 3), 'hex'))::int`;
+
+/**
+ * The columns of `?slim=1`: what the API server scores and shows a Normie by, with a count in the place of each
+ * bitmap. It reads the snapshot every minute, and the full rows are five times the size.
+ */
+const SLIM = {
+  token: {
+    tokenId: schema.tokenData.tokenId,
+    traitsHex: schema.tokenData.traitsHex,
+    displayPixelCount: pixelsOf(schema.tokenData.rawImageData),
+  },
+  canvas: {
+    tokenId: schema.canvasTokenState.tokenId,
+    actionPoints: schema.canvasTokenState.actionPoints,
+    customized: schema.canvasTokenState.customized,
+    gridSize: schema.canvasTokenState.gridSize,
+    baseCleared: schema.canvasTokenState.baseCleared,
+  },
+  zombie: {
+    tokenId: schema.zombieTokenState.tokenId,
+    isZombie: schema.zombieTokenState.isZombie,
+    attributesJson: schema.zombieTokenState.attributesJson,
+    displayPixelCount: pixelsOf(schema.zombieTokenState.bitmap),
+  },
+  legendaryCanvas: {
+    tokenId: schema.legendaryCanvasTrait.tokenId,
+    isLegendary: schema.legendaryCanvasTrait.isLegendary,
+    artistName: schema.legendaryCanvasTrait.artistName,
+  },
+  agent: {
+    tokenId: schema.agentBinding.tokenId,
+    timestamp: schema.agentBinding.timestamp,
+  },
+};
+
 app.get("/rarity/snapshot", async (c) => {
+  const slim = c.req.query("slim") === "1";
   const tokenContractRaw = c.req.query("tokenContract");
   const tokenContract = tokenContractRaw
     ? (tokenContractRaw.toLowerCase() as `0x${string}`)
@@ -1281,21 +1320,21 @@ app.get("/rarity/snapshot", async (c) => {
     burnedRows,
     commitmentRows,
   ] = await Promise.all([
-    db.select().from(schema.tokenData).orderBy(asc(schema.tokenData.tokenId)),
+    slim
+      ? db.select(SLIM.token).from(schema.tokenData).orderBy(asc(schema.tokenData.tokenId))
+      : db.select().from(schema.tokenData).orderBy(asc(schema.tokenData.tokenId)),
     db.select().from(schema.normieOwner),
-    db.select().from(schema.canvasTokenState),
-    db.select().from(schema.zombieTokenState),
-    db.select().from(schema.legendaryCanvasTrait),
+    slim ? db.select(SLIM.canvas).from(schema.canvasTokenState) : db.select().from(schema.canvasTokenState),
+    slim ? db.select(SLIM.zombie).from(schema.zombieTokenState) : db.select().from(schema.zombieTokenState),
+    slim ? db.select(SLIM.legendaryCanvas).from(schema.legendaryCanvasTrait) : db.select().from(schema.legendaryCanvasTrait),
     db.select().from(schema.burnedToken),
     db.select().from(schema.burnCommitment),
   ]);
 
-  const agentRows = tokenContract
-    ? await db
-        .select()
-        .from(schema.agentBinding)
-        .where(eq(schema.agentBinding.tokenContract, tokenContract))
-    : await db.select().from(schema.agentBinding);
+  const ofContract = tokenContract ? eq(schema.agentBinding.tokenContract, tokenContract) : undefined;
+  const agentRows = slim
+    ? await db.select(SLIM.agent).from(schema.agentBinding).where(ofContract)
+    : await db.select().from(schema.agentBinding).where(ofContract);
 
   const owners = new Map<bigint, `0x${string}`>();
   for (const row of ownerRows) owners.set(row.tokenId, row.owner);
@@ -1357,11 +1396,14 @@ app.get("/rarity/snapshot", async (c) => {
 
   const tokens = tokenRows.map((row) => {
     const tokenId = row.tokenId.toString();
+    const zombie = zombieStates.get(tokenId) ?? null;
     return {
       ...serializeBigints(row),
+      // A Zombie counts the pixels of the Zombie art (only there with `slim`).
+      ...(zombie?.isZombie && zombie.displayPixelCount != null ? { displayPixelCount: zombie.displayPixelCount } : {}),
       owner: owners.get(row.tokenId)?.toLowerCase() ?? null,
       canvas: canvasStates.get(tokenId) ?? null,
-      zombie: zombieStates.get(tokenId) ?? null,
+      zombie,
       legendaryCanvas: legendaryCanvasStates.get(tokenId) ?? null,
     };
   });

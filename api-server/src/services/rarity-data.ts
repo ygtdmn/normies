@@ -5,7 +5,6 @@ import { parseZombieAttributes } from "./zombie-data.js";
 import { buildLivePersona } from "./persona-live.js";
 import {
     getRaritySnapshot,
-    type AgentBindingData,
     type RaritySnapshotData,
     type RaritySnapshotToken,
 } from "./ponder-data.js";
@@ -499,12 +498,12 @@ function displayPixelCount(token: RaritySnapshotToken): number {
     if (token.zombie?.isZombie && token.zombie.bitmap) {
         return countPixels(hexToBytes(token.zombie.bitmap));
     }
-    return countPixels(hexToBytes(token.rawImageData));
+    return countPixels(hexToBytes(token.rawImageData!));
 }
 
-function buildAgentMaps(bindings: AgentBindingData[]) {
+function buildAgentMaps(bindings: RaritySnapshotData["agentBindings"]) {
     const sorted = [...bindings].sort((a, b) => Number(BigInt(a.timestamp) - BigInt(b.timestamp)) || Number(BigInt(a.tokenId) - BigInt(b.tokenId)));
-    const byId = new Map<number, AgentBindingData>();
+    const byId = new Map<number, (typeof bindings)[number]>();
     const orderById = new Map<number, number>();
     sorted.forEach((binding, index) => {
         const tokenId = Number(binding.tokenId);
