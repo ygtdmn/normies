@@ -139,6 +139,13 @@
         <h2>Endpoints</h2>
 
         <div class="note">
+            <strong>Paging:</strong> Lists take <code>limit</code> and <code>offset</code>. Unless an
+            endpoint says otherwise, <code>limit</code> is 1-100 and 50 when left out, and a larger one
+            gives 100 rows: ask for the next page with <code>offset</code> until a page comes back
+            shorter than its limit.
+        </div>
+
+        <div class="note">
             <strong>Active Rendering:</strong> The active <code>/normie/:id/*</code> endpoints
             apply current zombie and Canvas state. Zombie-converted tokens use zombie art and
             attributes; Canvas-edited tokens use active base art XOR transform. Use
@@ -212,7 +219,7 @@
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/pixels</span><span class="response-type">text/plain</span>
-            <p class="desc">Returns the active 40x40 bitmap as a 1600-character binary string. Zombie art and Canvas transforms are applied when present.</p>
+            <p class="desc">Returns the active bitmap as a binary string of <code>n*n</code> characters, <code>n</code> being the side of the canvas: 1600 for a 40x40 one, up to 6400 when enlarged. Zombie art and Canvas transforms are applied when present.</p>
             <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, s-maxage=300</code></p>
             <pre><code>curl https://your-api-domain.com/normie/0/pixels</code></pre>
         </div>
@@ -232,14 +239,14 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/image.svg</span><span class="response-type">image/svg+xml</span>
             <p class="desc">Returns the active SVG image. Zombie art and Canvas transforms are applied when present.</p>
-            <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, s-maxage=300</code></p>
+            <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, stale-while-revalidate=86400</code>, plus <code>CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400</code></p>
             <pre><code>curl https://your-api-domain.com/normie/0/image.svg -o normie.svg</code></pre>
         </div>
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/image.png</span><span class="response-type">image/png</span>
             <p class="desc">Returns the active 1000x1000 PNG image rendered from the active SVG.</p>
-            <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, s-maxage=300</code></p>
+            <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, stale-while-revalidate=86400</code>, plus <code>CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400</code></p>
         </div>
 
         <div class="endpoint">
@@ -282,7 +289,7 @@
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/normie/:id/canvas/pixels</span><span class="response-type">text/plain</span>
-            <p class="desc">Canvas transform bitmap as a 1600-character string.</p>
+            <p class="desc">Canvas transform bitmap as a string of <code>n*n</code> characters, like <code>/normie/:id/pixels</code>: 1600 to 6400.</p>
             <p class="meta">Parameters: <code>id</code> 0-9999. Cache: <code>public, max-age=60, s-maxage=300</code></p>
         </div>
 
@@ -362,7 +369,7 @@
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/market/status</span><span class="response-type">application/json</span>
-            <p class="desc">Market config from the chain: paused flag, fee and revenue-share basis points, canvas service prices.</p>
+            <p class="desc">Market config from the chain: <code>{ canvasAddress, marketAddress, enlargePrices, blankCanvasPrice, treasury, market: { paused, feeBps, revenueShareBps } }</code>. <code>enlargePrices</code> is by canvas side (<code>"50"</code> to <code>"80"</code>), in pixels like <code>blankCanvasPrice</code>.</p>
             <p class="meta">Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
@@ -629,7 +636,7 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/zombies/status</span><span class="response-type">application/json</span>
             <p class="desc">Zombie contract status and pool configuration.</p>
-            <p class="meta">Cache: <code>public, max-age=60, s-maxage=300</code></p>
+            <p class="meta">Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <div class="endpoint">
@@ -771,7 +778,7 @@
         <h3>Rarity</h3>
 
         <div class="note">
-            These routes power <code>rarity.normies.art</code>. They are backed by a bulk
+            These routes power the rarity pages of <code>normies.art</code>. They are backed by a bulk
             Ponder snapshot plus short API-server caches. Historical routes recompute
             ownership, burn counts, traits, and ranks at an Ethereum block number from
             indexed event state; marketplace listings are current-only and omitted from
@@ -888,7 +895,7 @@
 
         <h2>Cache Policy</h2>
 
-        <p>Every public endpoint above lists the <code>Cache-Control</code> header this server sets. <code>none</code> means the API server does not set an explicit cache header for that endpoint.</p>
+        <p>Every public endpoint above lists the <code>Cache-Control</code> header this server sets. <code>none</code> means the API server does not set an explicit cache header for that endpoint. That is for answers that succeed: a <code>404</code> or <code>410</code> is <code>public, max-age=30, s-maxage=30</code> (<code>no-store</code> on <code>/agents/*</code>), and every other error is <code>no-store</code>.</p>
 
         <table>
             <tr><th>Route family</th><th>Public cache header</th><th>Notes</th></tr>
@@ -897,12 +904,14 @@
             <tr><td><code>/canvas/status</code></td><td><code>public, max-age=300, s-maxage=300</code></td><td>Derived from <code>CANVAS_STATUS_CACHE_TTL_MS</code>.</td></tr>
             <tr><td><code>/zombies/status</code></td><td><code>public, max-age=10, s-maxage=10</code></td><td>Derived from <code>ZOMBIE_STATUS_CACHE_TTL_MS</code>.</td></tr>
             <tr><td><code>/pixels/*</code>, <code>/market/*</code>, <code>/arena/*</code>, <code>/canvas/sinks</code>, <code>/canvas/token/*</code></td><td><code>public, max-age=10, s-maxage=10</code></td><td>Derived from <code>MARKET_CACHE_TTL_MS</code>.</td></tr>
+            <tr><td><code>/revshare/*</code></td><td><code>public, max-age=10, s-maxage=10</code></td><td><code>/revshare/epochs</code> and <code>/revshare/epochs/:id</code>: <code>public, max-age=30, s-maxage=60, stale-while-revalidate=3600</code>.</td></tr>
             <tr><td><code>* /canvas/info</code></td><td><code>public, max-age=60, s-maxage=60</code></td><td>Derived from <code>CANVAS_INFO_CACHE_TTL_MS</code>.</td></tr>
             <tr><td>Owner, holder and delegation routes</td><td><code>public, max-age=10, s-maxage=10</code></td><td><code>/normie/:id/owner</code>, <code>/holders/:address</code> and <code>/delegations/:address</code>.</td></tr>
             <tr><td>Original data and traits routes</td><td><code>public, max-age=300, s-maxage=3600</code></td><td>Immutable mint data.</td></tr>
             <tr><td><code>/history/normie/:id/version/:version/*</code></td><td><code>public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800</code></td><td>A past version does not change once indexed.</td></tr>
             <tr><td><code>/history/*</code></td><td><code>public, max-age=60, s-maxage=300</code></td><td>Indexed append-only history and version rendering.</td></tr>
-            <tr><td>Default rendered/indexed routes</td><td><code>public, max-age=60, s-maxage=300</code></td><td>Active images, metadata, zombie aliases, Legendary Canvas, and uncategorized cached routes.</td></tr>
+            <tr><td><code>/normie/images</code>, <code>/normie/:id/image.svg</code>, <code>/normie/:id/image.png</code></td><td><code>public, max-age=60, stale-while-revalidate=86400</code></td><td>Plus <code>CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400</code>.</td></tr>
+            <tr><td>Default rendered/indexed routes</td><td><code>public, max-age=60, s-maxage=300</code></td><td>Metadata, zombie aliases, Legendary Canvas, and uncategorized cached routes.</td></tr>
             <tr><td><code>/agents/*</code></td><td>Varies by endpoint</td><td>Agent routes set explicit cache headers per endpoint.</td></tr>
             <tr><td><code>/favicon.png</code>, <code>/favicon.ico</code></td><td><code>public, max-age=86400</code></td><td>Static icon.</td></tr>
         </table>
@@ -967,7 +976,7 @@ pixel     = (data[byteIndex] >> bitPos) & 1</code></pre>
             <tr><th>Limit</th><th>Value</th></tr>
             <tr><td>Burst</td><td>120 requests</td></tr>
             <tr><td>Refill</td><td>1 request per second</td></tr>
-            <tr><td>Heavier routes</td><td><code>/normie/all/original/data</code> 10, <code>/normie/images</code> 1 + 1 per 50 ids, <code>/agents/persona-preview/{id}</code> 5, versions with <code>pixels=1</code> 2, holder lookups 2</td></tr>
+            <tr><td>Heavier routes</td><td><code>/normie/all/*</code> 10, <code>/normie/images</code> 1 + 1 per 50 ids, <code>/agents/persona-preview/{id}</code> 5, <code>/rarity/historical/*</code> and <code>/rarity/normie/{id}/refresh</code> 3, versions with <code>pixels=1</code> 2, holder lookups 2</td></tr>
         </table>
 
         <p>Just past the budget, a request waits up to 2 seconds and then runs. Further past it, the API answers <code>429</code>. Bulk crawlers get a smaller budget.</p>

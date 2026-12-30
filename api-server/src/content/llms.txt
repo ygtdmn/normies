@@ -19,6 +19,7 @@ Most mutable data is read from the Ponder indexer rather than from per-request R
 
 Every endpoint below lists the public `Cache-Control` header set by the API server.
 `none` means the API server does not set an explicit `Cache-Control` header.
+That is for answers that succeed. A 404 or 410 is `public, max-age=30, s-maxage=30` (`no-store` on `/agents/*`), and every other error is `no-store`.
 
 Route-family defaults:
 - `/rarity/*`: `public, max-age=15, s-maxage=30, stale-while-revalidate=120`
@@ -27,18 +28,20 @@ Route-family defaults:
 - `/canvas/status`: `public, max-age=300, s-maxage=300`
 - `/zombies/status`: `public, max-age=10, s-maxage=10`
 - `/pixels/*`, `/market/*`, `/arena/*`, `/canvas/sinks`, `/canvas/token/*`: `public, max-age=10, s-maxage=10`
+- `/revshare/*`: `public, max-age=10, s-maxage=10`; `/revshare/epochs` and `/revshare/epochs/{id}`: `public, max-age=30, s-maxage=60, stale-while-revalidate=3600`
 - Any path containing `/canvas/info`: `public, max-age=60, s-maxage=60`
 - Owner and holder paths: `public, max-age=10, s-maxage=10`
 - Paths containing `/original/` or `/traits`: `public, max-age=300, s-maxage=3600`
 - `/history/normie/{id}/version/{version}/*`: `public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800` (a past version does not change)
 - `/history/*`: `public, max-age=60, s-maxage=300`
+- `/normie/images`, `/normie/{id}/image.svg` and `/normie/{id}/image.png`: `public, max-age=60, stale-while-revalidate=86400`, plus `CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400`
 - Default `/normie/*`, `/zombies/*`, `/legendary-canvas/*`: `public, max-age=60, s-maxage=300`
 - `/favicon.png` and `/favicon.ico`: `public, max-age=86400`
 - `/agents/*`: set per endpoint.
 
 Rate limit:
 - Each IP address (IPv6 per /64) has a budget: a burst of 120 requests, refilled at 1 per second. Responses served from the CDN cache do not count, so cacheable routes are cheap to repeat.
-- A few heavy routes cost more than 1: `/normie/all/original/data` 10, `/normie/images` 1 plus 1 per 50 ids, `/agents/persona-preview/{id}` 5, a versions list with `pixels=1` 2, holder lookups 2. Bulk crawlers get a smaller budget.
+- A few heavy routes cost more than 1: `/normie/all/*` 10, `/normie/images` 1 plus 1 per 50 ids, `/agents/persona-preview/{id}` 5, `/rarity/historical/*` and `/rarity/normie/{id}/refresh` 3, a versions list with `pixels=1` 2, holder lookups 2. Bulk crawlers get a smaller budget.
 - Just past the budget, a request waits up to 2 seconds and then runs. Further past it, a 429 carries `Retry-After`: the seconds until your next request is accepted. Wait that long, then retry; do not retry in a loop.
 - Uncached responses carry `RateLimit-Limit` (the burst), `RateLimit-Remaining` and `RateLimit-Reset` (seconds until the bucket is full again).
 - Batch where you can: `/normie/images?ids=` returns up to 200 Normies in one request.
@@ -56,6 +59,10 @@ Server-side cache defaults:
 - `RARITY_LISTINGS_REFRESH_MS`: 60000 ms / 60 s. OpenSea listing poll interval for rarity listings.
 - `transformHistoryCache`: 30000 ms / 30 s. Per-token transform history.
 - Immutable token image data, raw traits, and decoded traits are cached in-process with no TTL.
+
+## Paging
+
+Lists take `limit` and `offset`. Unless an endpoint says otherwise, `limit` is 1-100 and 50 when left out, and a larger one gives 100 rows: ask for the next page with `offset` until a page comes back shorter than its limit.
 
 ## Core Endpoints
 
@@ -112,7 +119,7 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
   - Cache: `public, max-age=10, s-maxage=10`
 
 - `GET /normie/{id}/pixels`
-  - Active 40x40 bitmap as a 1600-character `0`/`1` string.
+  - Active bitmap as a `0`/`1` string of n*n characters, n being the side of the canvas: 1600 for a 40x40 one, up to 6400 when enlarged.
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/traits/binary`
@@ -125,11 +132,11 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
 
 - `GET /normie/{id}/image.svg`
   - Active SVG image. Zombie art and Canvas transforms are applied when present.
-  - Cache: `public, max-age=60, s-maxage=300`
+  - Cache: `public, max-age=60, stale-while-revalidate=86400`, plus `CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400`
 
 - `GET /normie/{id}/image.png`
   - Active 1000x1000 PNG image rendered from the active SVG.
-  - Cache: `public, max-age=60, s-maxage=300`
+  - Cache: `public, max-age=60, stale-while-revalidate=86400`, plus `CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400`
 
 - `GET /normie/{id}/metadata`
   - Active NFT metadata JSON with Level, Pixel Count, Action Points, Customized, zombie attributes when converted, and Legendary Canvas artist when set.
@@ -172,7 +179,7 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/canvas/pixels`
-  - Canvas transform bitmap as a 1600-character string.
+  - Canvas transform bitmap as a string of n*n characters, like `/normie/{id}/pixels`: 1600 to 6400.
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/canvas/diff`
@@ -234,7 +241,7 @@ Wallet-level pixel balances from NormiesCanvasStorageV2. 404 until the Pixel Mar
 Sell-side order book of the NormiesPixelMarket, ETH priced per pixel. Prices and volumes are wei strings. 404 until the stack is configured.
 
 - `GET /market/status`
-  - Market config from the chain: `paused`, `feeBps`, `revenueShareBps`, plus the canvas service prices.
+  - Market config from the chain: `{ canvasAddress, marketAddress, enlargePrices, blankCanvasPrice, treasury, market: { paused, feeBps, revenueShareBps } }`. `enlargePrices` is by canvas side (`"50"` to `"80"`), in pixels like `blankCanvasPrice`.
   - Cache: `public, max-age=10, s-maxage=10`
 
 - `GET /market/listings`
@@ -467,7 +474,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
 
 - `GET /zombies/status`
   - Zombie contract status and pool configuration.
-  - Cache: `public, max-age=60, s-maxage=300`
+  - Cache: `public, max-age=10, s-maxage=10`
 
 - `GET /zombies/conversions`
   - Paginated zombie conversion commitments and reveal state.
@@ -568,7 +575,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
 
 ## Rarity
 
-Rarity endpoints power `rarity.normies.art`. They are backed by a bulk Ponder snapshot and short API-server caches.
+Rarity endpoints power the rarity pages of `normies.art`. They are backed by a bulk Ponder snapshot and short API-server caches.
 Historical routes recompute ownership, burn counts, traits, and ranks at an Ethereum block number from indexed event state.
 Historical routes omit OpenSea listings and floor price because those are current external marketplace state.
 
