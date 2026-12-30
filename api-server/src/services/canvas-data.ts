@@ -162,7 +162,8 @@ export async function getTransformData(tokenId: number): Promise<Uint8Array> {
 
     const bytes = hexToBytes(state.latestTransformBitmap);
     transformDataCache.set(tokenId, bytes);
-    return fitToGrid(bytes, info.gridSize);
+    // The grid size read with this overlay: the canvas may have been enlarged since `info`.
+    return fitToGrid(bytes, state.gridSize ?? 40);
 }
 
 export function emptyCanvasInfo(): CanvasInfo {

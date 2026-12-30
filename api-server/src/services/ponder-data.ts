@@ -16,6 +16,11 @@ export function isPonderNotFound(err: unknown): boolean {
     return err instanceof Error && err.message.startsWith("Ponder API 404");
 }
 
+/** True when the indexer could not answer: unreachable, slow, or an error of its own. */
+export function isPonderUnavailable(err: unknown): boolean {
+    return err instanceof Error && err.message.startsWith("Ponder API") && !isPonderNotFound(err);
+}
+
 export async function ponderFetch<T>(path: string): Promise<T> {
     let res: Response;
     try {
@@ -31,7 +36,13 @@ export async function ponderFetch<T>(path: string): Promise<T> {
         const body = await res.text().catch(() => "");
         throw new Error(`Ponder API ${res.status}: ${body}`);
     }
-    return res.json() as Promise<T>;
+    try {
+        return (await res.json()) as T;
+    } catch (err) {
+        // The timeout covers the body too.
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Ponder API request failed: ${message}`);
+    }
 }
 
 export async function ponderPost<T>(path: string, body: unknown): Promise<T> {
@@ -466,22 +477,29 @@ export async function getBurnedToken(tokenId: number): Promise<BurnedTokenData[]
 //  Transforms
 // ──────────────────────────────────────────────
 
+/** The largest page the indexer returns. */
+const TRANSFORMS_PAGE_MAX = 100;
+
+/** A token's versions, oldest first: one page, or all of them when no limit is given. */
 export async function getTransformHistory(
     tokenId: number,
-    limit = 50,
+    limit?: number,
     offset = 0,
     includeBitmap = false,
 ): Promise<TransformData[]> {
-    // Only the default page (offset=0, full limit) goes through cache — paginated
-    // callers are rare and benefit less from a hit-rate boost than they suffer
-    // from cache pollution. The bitmap variant skips the cache: heavier payload,
-    // and cached no-bitmap rows would be missing transformBitmap.
-    if (!includeBitmap && offset === 0 && limit === 50) {
+    // Only the whole history goes through cache — paginated callers are rare and
+    // benefit less from a hit-rate boost than they suffer from cache pollution.
+    if (limit === undefined) {
         const cached = transformHistoryCache.get(tokenId) as TransformData[] | undefined;
         if (cached) return cached;
-        const fresh = await ponderFetch<TransformData[]>(`/transforms/${tokenId}?limit=${limit}&offset=${offset}`);
-        transformHistoryCache.set(tokenId, fresh);
-        return fresh;
+        const all: TransformData[] = [];
+        let page: TransformData[];
+        do {
+            page = await ponderFetch(`/transforms/${tokenId}?limit=${TRANSFORMS_PAGE_MAX}&offset=${all.length}`);
+            all.push(...page);
+        } while (page.length === TRANSFORMS_PAGE_MAX);
+        transformHistoryCache.set(tokenId, all);
+        return all;
     }
     const bitmapParam = includeBitmap ? "&bitmap=true" : "";
     return ponderFetch(`/transforms/${tokenId}?limit=${limit}&offset=${offset}${bitmapParam}`);

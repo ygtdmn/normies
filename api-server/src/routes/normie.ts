@@ -9,7 +9,7 @@ import { renderSvg } from "../lib/svg.js";
 import { svgToPng } from "../lib/png.js";
 import { buildMetadata, buildMetadataFromAttributes } from "../lib/metadata.js";
 import { computePixelDiff } from "../lib/diff.js";
-import { getTokenOwner } from "../services/ponder-data.js";
+import { getTokenOwner, isPonderNotFound, isPonderUnavailable } from "../services/ponder-data.js";
 import {
     getActiveBaseImageData,
     getActiveImageData,
@@ -141,6 +141,8 @@ normie.get("/:id/traits", async (c) => {
 // Batch SVG fetch: GET /normie/images?ids=1,2,3 -> { images: { "1": "<svg…>", … } }
 // Lets clients render a whole page of cards from a single request instead of
 // one HTTP request per token (which otherwise trips the rate limiter).
+// An id missing from `images` means there is no such Normie, and clients drop the art they
+// had for it. So when the indexer cannot answer for an id, the whole batch is an error.
 const MAX_BATCH_IMAGES = 200;
 
 normie.get("/images", async (c) => {
@@ -158,8 +160,9 @@ normie.get("/images", async (c) => {
         if ("error" in result) return;
         try {
             images[result.tokenId] = renderSvg(await getActiveImageData(result.tokenId));
-        } catch {
-            // skip tokens that fail to render
+        } catch (err) {
+            if (isPonderUnavailable(err)) throw err;
+            if (!isPonderNotFound(err)) console.error(`[ERROR] image of #${result.tokenId}:`, err);
         }
     }));
 

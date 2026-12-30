@@ -123,6 +123,10 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
   - Decoded original mint traits.
   - Cache: `public, max-age=300, s-maxage=3600`
 
+- `GET /normie/images?ids=1,2,3`
+  - Active SVGs of up to 200 Normies in one response: `{ "images": { "1": "<svg...>" } }`. An id that is not in `images` is not an indexed Normie. When some art cannot be read right now the whole request is a 502: keep what you have and retry.
+  - Cache: `public, max-age=60, stale-while-revalidate=86400`, plus `CDN-Cache-Control: public, max-age=300, stale-while-revalidate=86400`
+
 - `GET /normie/{id}/image.svg`
   - Active SVG image. Zombie art and Canvas transforms are applied when present.
   - Cache: `public, max-age=60, s-maxage=300`
@@ -176,7 +180,7 @@ Active endpoints apply zombie and Canvas state. Original endpoints ignore zombie
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/canvas/diff`
-  - Pixel diff between active base art and Canvas transform.
+  - Pixel diff between active base art and Canvas transform. A blank canvas has no base art, so every pixel drawn on it counts as added.
   - Cache: `public, max-age=60, s-maxage=300`
 
 - `GET /normie/{id}/canvas/info`
