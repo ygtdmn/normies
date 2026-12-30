@@ -135,6 +135,19 @@ function blankStats(meta: Meta): StatsRow {
   };
 }
 
+/** Largest number the round columns hold. */
+const MAX_ROUND = 2_147_483_647n;
+
+/**
+ * The round of a sponsorship. The contracts take any round that has not ended, so a mistyped one can be far beyond
+ * the rounds that will ever be played: its pixels then count in the totals only.
+ */
+function sponsoredRound(raw: bigint): number | undefined {
+  if (raw <= MAX_ROUND) return Number(raw);
+  console.warn(`Arena: a sponsorship names round ${raw}, which is too large to be a round`);
+  return undefined;
+}
+
 /** Read a round (or a blank one), apply `patch`, write it back. Returns the row as written. */
 async function patchRound(
   context: IndexingContext,
@@ -523,19 +536,21 @@ if (process.env.PONDER_ARENA_V3_STORAGE_ADDRESS) {
   // addSponsorship: from a sponsor, or (from the v2 storage) a v2 pool moved at the cutover.
   ponder.on("NormiesArenaStorage:Sponsored", async ({ event, context }) => {
     const { from, amount } = event.args;
-    const round = Number(event.args.round);
+    const round = sponsoredRound(event.args.round);
     const meta = metaOf(event);
     const migrated = isLegacy(from);
-    await patchRound(
-      context,
-      round,
-      (r) => ({
-        sponsorship: r.sponsorship + amount,
-        unpaid: r.unpaid + amount,
-        ...(migrated ? { migrated: r.migrated + amount } : {}),
-      }),
-      meta,
-    );
+    if (round !== undefined) {
+      await patchRound(
+        context,
+        round,
+        (r) => ({
+          sponsorship: r.sponsorship + amount,
+          unpaid: r.unpaid + amount,
+          ...(migrated ? { migrated: r.migrated + amount } : {}),
+        }),
+        meta,
+      );
+    }
     await patchStats(
       context,
       (s) => ({
@@ -566,14 +581,16 @@ if (process.env.PONDER_ARENA_V3_STORAGE_ADDRESS) {
 
   ponder.on("NormiesArenaStorage:SponsorshipReleased", async ({ event, context }) => {
     const { to, amount } = event.args;
-    const round = Number(event.args.round);
+    const round = sponsoredRound(event.args.round);
     const meta = metaOf(event);
-    await patchRound(
-      context,
-      round,
-      (r) => ({ sponsorship: r.sponsorship - amount, unpaid: r.unpaid - amount }),
-      meta,
-    );
+    if (round !== undefined) {
+      await patchRound(
+        context,
+        round,
+        (r) => ({ sponsorship: r.sponsorship - amount, unpaid: r.unpaid - amount }),
+        meta,
+      );
+    }
     await patchStats(context, (s) => ({ totalPooled: s.totalPooled - amount }), meta);
     await logEvent(context, meta, { kind: "sponsorship-released", round, account: to, amount });
   });
@@ -698,7 +715,7 @@ if (process.env.PONDER_ARENA_V2_STORAGE_ADDRESS) {
     await logEvent(context, metaOf(event), {
       kind: "sponsor",
       source: "v2",
-      round: Number(event.args.round),
+      round: sponsoredRound(event.args.round),
       account: from,
       amount,
     });

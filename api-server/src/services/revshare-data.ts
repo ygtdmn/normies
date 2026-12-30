@@ -196,8 +196,8 @@ export const getSourcesSince = (fromBlock: bigint) =>
 /**
  * What the pool holds for the next epoch, by where it came from: Pixel Market fees and royalties released since the
  * last posted range, the holders' half of royalties still in the splitter, and the rest (unclaimed payouts swept back,
- * a cancelled epoch's money, rounding dust). Market fees are summed before the bps floor, so they can run a few wei
- * over what arrived; the rest is clamped at zero for that.
+ * a cancelled epoch's money, rounding dust). The indexer and the chain are read a moment apart, so the rest is
+ * clamped at zero.
  */
 export function currentSplit(available: bigint, pending: bigint, since: { fromBlock: string; sources: NonNullable<IndexedEpoch["sources"]> }) {
     const marketWei = BigInt(since.sources.market.toPoolWei);
