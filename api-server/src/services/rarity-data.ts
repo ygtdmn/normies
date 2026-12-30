@@ -220,7 +220,7 @@ function listRarityNormiesFromCollection(
 
     const walletIds = params.get("wallet_ids");
     if (walletIds) {
-        const ids = new Set(walletIds.split(",").map((id) => Number(id)).filter(Number.isInteger));
+        const ids = new Set(walletIds.split(",").filter((id) => /^\d{1,4}$/.test(id.trim())).map(Number));
         items = items.filter((token) => ids.has(token.id));
     }
 

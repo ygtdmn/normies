@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { parseTokenId, queryInt } from "../lib/validation.js";
+import { isAddress, parseTokenId, queryInt } from "../lib/validation.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { renderSvg } from "../lib/svg.js";
 import { svgToPng } from "../lib/png.js";
@@ -25,8 +25,10 @@ zombies.get("/conversions", async (c) => {
 });
 
 zombies.get("/wallet/:address", async (c) => {
+    const address = c.req.param("address");
+    if (!isAddress(address)) return c.json({ error: "Invalid Ethereum address" }, 400);
     const { limit, offset } = parsePagination(c);
-    return c.json(await getZombieConversionsForWallet(c.req.param("address"), limit, offset));
+    return c.json(await getZombieConversionsForWallet(address, limit, offset));
 });
 
 zombies.get("/token/:id", async (c) => {

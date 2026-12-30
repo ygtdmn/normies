@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { hexToBytes } from "viem";
-import { parseTokenId, queryInt } from "../lib/validation.js";
+import { isAddress, parseTokenId, queryInt } from "../lib/validation.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { renderSvg } from "../lib/svg.js";
 import { svgToPng } from "../lib/png.js";
@@ -122,8 +122,10 @@ history.get("/burns/:commitId", async (c) => {
 });
 
 history.get("/burns/address/:address", async (c) => {
+    const address = c.req.param("address");
+    if (!isAddress(address)) return c.json({ error: "Invalid Ethereum address" }, 400);
     const { limit, offset } = parsePagination(c);
-    const burns = await getBurnsForAddress(c.req.param("address"), limit, offset);
+    const burns = await getBurnsForAddress(address, limit, offset);
     return c.json(burns);
 });
 
@@ -237,10 +239,17 @@ history.get("/normie/:id/versions", async (c) => {
     return c.json(versions);
 });
 
+const INVALID_VERSION = "Invalid version. Must be a whole number, 0 for the first one.";
+
+function parseVersion(raw: string): number | null {
+    return /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+}
+
 history.get("/normie/:id/version/:version/pixels", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
@@ -254,7 +263,8 @@ history.get("/normie/:id/version/:version/pixels", async (c) => {
 history.get("/normie/:id/version/:version/image.svg", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
@@ -268,7 +278,8 @@ history.get("/normie/:id/version/:version/image.svg", async (c) => {
 history.get("/normie/:id/version/:version/image.png", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
