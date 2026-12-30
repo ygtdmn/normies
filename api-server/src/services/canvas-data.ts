@@ -1,7 +1,7 @@
 import { hexToBytes } from "viem";
 import { publicClient } from "./chain.js";
 import { transformDataCache, isTransformedCache, canvasInfoCache, type CanvasInfo } from "./cache.js";
-import { getIndexedCanvasState, type IndexedCanvasState } from "./ponder-data.js";
+import { getIndexedCanvasState, getIndexedCanvasStateBatch, type IndexedCanvasState } from "./ponder-data.js";
 import { getCanvasSinks } from "./pixel-market-data.js";
 import { emptyBitmap, fitToGrid } from "../lib/bitmap.js";
 import {
@@ -189,6 +189,16 @@ export async function getCanvasInfo(tokenId: number): Promise<CanvasInfo> {
 
     const state = await getIndexedCanvasState(tokenId);
     return hydrateCanvasCaches(tokenId, state);
+}
+
+/** Reads the canvas state that is not cached yet in one request, for whoever is about to need many tokens. */
+export async function warmCanvasInfo(tokenIds: number[]): Promise<void> {
+    if (!CANVAS_ENABLED) return;
+    const missing = tokenIds.filter((tokenId) => !canvasInfoCache.has(tokenId));
+    if (missing.length === 0) return;
+    for (const state of Object.values(await getIndexedCanvasStateBatch(missing))) {
+        hydrateCanvasCaches(Number(state.tokenId), state);
+    }
 }
 
 /** Block at which the token's base art was cleared, or null. Used by history to render old versions. */

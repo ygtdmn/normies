@@ -32,9 +32,10 @@ beforeEach(async () => {
     chain.readContract.mockReset();
     chain.getTransactionReceipt.mockReset();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.stubGlobal("fetch", async (input: string) => {
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
         const url = new URL(input);
         asked.push(url.pathname + url.search);
+        if (url.pathname.endsWith("/batch")) return batch(url, (JSON.parse(init!.body as string) as { tokenIds: string[] }).tokenIds);
         const entry = answers[url.pathname];
         const answer = await (typeof entry === "function" ? entry(url) : entry);
         if (answer instanceof Response) return answer;
@@ -63,6 +64,17 @@ async function get(path: string) {
     const res = await app.request(path);
     return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
+/** The indexer's batch routes: the rows it has, by token id. */
+async function batch(url: URL, tokenIds: string[]) {
+    const rows: Record<string, unknown> = {};
+    for (const id of tokenIds) {
+        const entry = answers[url.pathname.replace("batch", id)];
+        const answer = await (typeof entry === "function" ? entry(url) : entry);
+        if (answer instanceof Response) return answer;
+        if (answer !== undefined) rows[id] = answer;
+    }
+    return Response.json(url.pathname.startsWith("/token-data") ? { tokens: rows } : { states: rows });
+}
 const pixels = async (path: string) => (await app.request(path)).text();
 const busy = () => new Response("busy", { status: 503 });
 
@@ -79,6 +91,47 @@ describe("GET /normie/images", () => {
         const { status, body } = await get("/normie/images?ids=1,2,x");
         expect(status).toBe(200);
         expect(Object.keys(body.images)).toEqual(["1"]);
+    });
+
+    it("reads the state of all ids at once, and only what it does not have yet", async () => {
+        const batches = ["/canvas-state/batch", "/token-data/batch", "/zombie-state/batch"];
+        const art: Record<number, string> = {};
+        for (let id = 0; id < 200; id++) {
+            normieIs(id, "80", id % 2 ? { customized: true, latestTransformBitmap: bitmap("40") } : {}, id === 4 ? { isZombie: true, bitmap: bitmap("0f") } : {});
+            art[id] = id === 4 ? "00001111" : id % 2 ? "11000000" : "10000000";
+        }
+        const page = (from: number) => get(`/normie/images?ids=${Array.from({ length: 100 }, (_, i) => from + i).join(",")}`);
+        expect(Object.keys((await page(0)).body.images)).toHaveLength(100);
+        expect(asked.sort()).toEqual(batches);
+        await page(0);
+        expect(asked).toHaveLength(3);
+        await page(50);
+        expect(asked.slice(3).sort()).toEqual(batches);
+
+        const { renderSvg } = await import("../src/lib/svg.js");
+        const { images } = (await get("/normie/images?ids=3,4,3,5,6")).body;
+        expect(Object.keys(images)).toEqual(["3", "4", "5", "6"]);
+        for (const id of [3, 4, 5, 6]) {
+            const shown = Uint8Array.from({ length: 200 }, (_, i) => (i === 0 ? Number.parseInt(art[id], 2) : 0));
+            expect(images[id], `#${id}`).toBe(renderSvg(shown));
+        }
+        expect(asked).toHaveLength(6);
+    });
+
+    it("reads the state again when it is a minute old, but not the original art", async () => {
+        let later = 0;
+        const now = performance.now.bind(performance);
+        vi.spyOn(performance, "now").mockImplementation(() => now() + later);
+        normieIs(1, "80");
+        const before = (await get("/normie/images?ids=1")).body.images["1"];
+        normieIs(1, "80", { customized: true, latestTransformBitmap: bitmap("40") });
+        expect((await get("/normie/images?ids=1")).body.images["1"]).toBe(before);
+        // The cache reads its clock once per millisecond.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        later = 61_000;
+        asked = [];
+        expect((await get("/normie/images?ids=1")).body.images["1"]).not.toBe(before);
+        expect(asked.sort()).toEqual(["/canvas-state/batch", "/zombie-state/batch"]);
     });
 
     it("is an error when the indexer cannot answer for one of the ids", async () => {
@@ -107,6 +160,34 @@ describe("pixel diff", () => {
         expect((await get("/agents/persona-preview/7")).body.systemPrompt).toContain("Pixels added: 4, removed: 0, net: 4");
         expect((await pixels("/normie/7/pixels")).slice(0, 8)).toBe("11110000");
     });
+});
+
+it("the agent search reads the traits of a page of agents at once", async () => {
+    const bindings = Array.from({ length: 250 }, (_, i) => ({ agentId: String(i), tokenId: String(i), registeredBy: TREASURY, timestamp: "1", txHash: "0x01" }));
+    for (const { tokenId } of bindings) normieIs(Number(tokenId), "80");
+    answers["/agent-bindings"] = (url: URL) => {
+        const from = url.searchParams.has("cursor") ? Number(url.searchParams.get("cursor")) + 1 : 0;
+        return { bindings: bindings.slice(from, from + 100), hasMore: from + 100 < bindings.length };
+    };
+    const { items } = (await get("/agents/search?q=e&limit=50")).body;
+    expect(items.length).toBeGreaterThan(0);
+    expect(items[0].name).toBe((await get(`/agents/identity/${items[0].tokenId}`)).body.name);
+    expect(asked.filter((path) => path.startsWith("/token-data/"))).toEqual(Array(3).fill("/token-data/batch"));
+});
+
+it("the agent search reads the traits one by one when they cannot be had at once", async () => {
+    const bindings = ["1", "2"].map((tokenId) => ({ agentId: tokenId, tokenId, registeredBy: TREASURY, timestamp: "1", txHash: "0x01" }));
+    for (const { tokenId } of bindings) {
+        normieIs(Number(tokenId), "80");
+        const row = answers[`/token-data/${tokenId}`];
+        answers[`/token-data/${tokenId}`] = (url: URL) => (url.pathname.endsWith("/batch") ? busy() : row);
+    }
+    answers["/agent-bindings"] = { bindings, hasMore: false };
+    const name = (await get("/agents/identity/1")).body.name as string;
+    const { items } = (await get(`/agents/search?q=${encodeURIComponent(name)}`)).body;
+    expect(items.map((item: { tokenId: string }) => item.tokenId)).toContain("1");
+    expect(asked).toContain("/token-data/batch");
+    expect(asked).toContain("/token-data/2");
 });
 
 it("the persona counts every version, not one page of them", async () => {

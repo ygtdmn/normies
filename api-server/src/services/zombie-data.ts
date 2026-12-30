@@ -3,16 +3,18 @@ import { countPixels } from "../lib/traits.js";
 import { composite, emptyBitmap, fitToGrid, gridSizeFromLength } from "../lib/bitmap.js";
 import type { MetadataAttribute } from "../lib/metadata.js";
 import { ZOMBIE_ENABLED } from "../config.js";
-import { getCanvasInfo, getTransformData } from "./canvas-data.js";
+import { getCanvasInfo, getTransformData, warmCanvasInfo } from "./canvas-data.js";
 import { publicClient } from "./chain.js";
-import { getImageData } from "./token-data.js";
+import { getImageData, warmTokenData } from "./token-data.js";
 import {
     getIndexedZombieConversions,
     getIndexedZombieConversionsForToken,
     getIndexedZombieConversionsForWallet,
     getIndexedZombieState,
+    getIndexedZombieStateBatch,
     getIndexedZombieStatus,
     type IndexedZombieConversion,
+    type IndexedZombieState,
     type IndexedZombieStatus,
 } from "./ponder-data.js";
 import { zombieBitmapCache, zombieInfoCache, type ZombieInfo } from "./cache.js";
@@ -23,7 +25,10 @@ export async function getZombieInfo(tokenId: number): Promise<ZombieInfo> {
     const cached = zombieInfoCache.get(tokenId);
     if (cached) return cached;
 
-    const state = await getIndexedZombieState(tokenId);
+    return hydrateZombieCaches(tokenId, await getIndexedZombieState(tokenId));
+}
+
+function hydrateZombieCaches(tokenId: number, state: IndexedZombieState): ZombieInfo {
     const info: ZombieInfo = {
         tokenId: state.tokenId,
         isZombie: state.isZombie,
@@ -39,6 +44,16 @@ export async function getZombieInfo(tokenId: number): Promise<ZombieInfo> {
     zombieInfoCache.set(tokenId, info);
     if (info.bitmap) zombieBitmapCache.set(tokenId, hexToBytes(info.bitmap));
     return info;
+}
+
+/** Reads the Zombie state that is not cached yet in one request, for whoever is about to need many tokens. */
+async function warmZombieInfo(tokenIds: number[]): Promise<void> {
+    if (!ZOMBIE_ENABLED) return;
+    const missing = tokenIds.filter((tokenId) => !zombieInfoCache.has(tokenId));
+    if (missing.length === 0) return;
+    for (const state of Object.values(await getIndexedZombieStateBatch(missing))) {
+        hydrateZombieCaches(Number(state.tokenId), state);
+    }
 }
 
 export async function getZombieBitmap(tokenId: number): Promise<Uint8Array> {
@@ -118,6 +133,11 @@ export async function getActiveImageData(tokenId: number): Promise<Uint8Array> {
 
     const transform = await getTransformData(tokenId);
     return composite(fitToGrid(base, gridSizeFromLength(transform.length)), transform);
+}
+
+/** Has the caches ready for getActiveImageData on all of these tokens: three requests, not three per token. */
+export async function warmActiveImageData(tokenIds: number[]): Promise<void> {
+    await Promise.all([warmZombieInfo(tokenIds), warmCanvasInfo(tokenIds), warmTokenData(tokenIds)]);
 }
 
 export async function getZombieAttributes(tokenId: number): Promise<MetadataAttribute[]> {
