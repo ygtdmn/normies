@@ -6,7 +6,9 @@ const PERSONA = "0x00000000000000000000000000000000000000Aa";
 
 const readContract = vi.fn();
 const history = vi.fn(async (): Promise<unknown[]> => []);
-const burnedRows = vi.fn(async (): Promise<unknown[]> => []);
+// As the indexer answers: the record of a burned token, a 404 for any other.
+const notBurned = new Error("Ponder API 404");
+const burnedToken = vi.fn(async (): Promise<unknown> => Promise.reject(notBurned));
 const attributes = {
     Type: "Human", Gender: "Female", Age: "Young", "Hair Style": "Bob", "Facial Feature": "Freckles",
     Eyes: "Classic Shades", Expression: "Slight Smile", Accessory: "No Accessories",
@@ -16,7 +18,7 @@ vi.mock("../src/services/chain.js", () => ({ publicClient: { readContract } }));
 vi.mock("../src/services/ponder-data.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../src/services/ponder-data.js")>()),
     getTransformHistory: history,
-    getBurnedToken: burnedRows,
+    getBurnedToken: burnedToken,
 }));
 vi.mock("../src/services/token-data.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../src/services/token-data.js")>()),
@@ -58,8 +60,8 @@ beforeEach(() => {
     readContract.mockReset();
     history.mockReset();
     history.mockResolvedValue([]);
-    burnedRows.mockReset();
-    burnedRows.mockResolvedValue([]);
+    burnedToken.mockReset();
+    burnedToken.mockRejectedValue(notBurned);
 });
 
 afterEach(() => {
@@ -142,7 +144,7 @@ describe("PERSONA_SOURCE=shadow", () => {
 
     it("counts a burned token's difference apart, without a warning", async () => {
         readContract.mockResolvedValue(JSON.stringify({ ...local(), tagline: "Level 1 consciousness" }));
-        burnedRows.mockResolvedValue([{ tokenId: "7" }]);
+        burnedToken.mockResolvedValue({ tokenId: "7", commitment: null });
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const { buildLivePersona, personaSourceStats } = await load("shadow");
 

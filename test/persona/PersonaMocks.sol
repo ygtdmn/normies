@@ -28,6 +28,7 @@ contract MockPersonaStorage {
 contract MockPersonaCanvasStorage {
     mapping(uint256 => bool) public isTransformed;
     mapping(uint256 => uint256) public attachedOf;
+    mapping(uint256 => bool) public baseCleared;
     mapping(uint256 => uint256) internal _grid;
     mapping(uint256 => bytes) internal _overlay;
 
@@ -42,6 +43,10 @@ contract MockPersonaCanvasStorage {
         attachedOf[tokenId] = attached;
         _grid[tokenId] = grid;
         _overlay[tokenId] = overlay;
+    }
+
+    function setBaseCleared(uint256 tokenId, bool cleared) external {
+        baseCleared[tokenId] = cleared;
     }
 
     function gridSize(uint256 tokenId) external view returns (uint256) {
