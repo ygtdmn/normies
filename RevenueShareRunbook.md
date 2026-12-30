@@ -69,7 +69,8 @@ that is not right. The rules are in `api-server/src/revshare/guards.ts`.
    never more than one epoch a cancel could still reach.
 7. **Publish.** Only now does the file move to `/var/lib/normies-revshare/epochs/<id>.json`. It must be readable at its public URL,
    `https://api.normies.art/revshare/files/<id>.json` (the on-chain `dataURI`), before anything is posted. The job
-   reads it back for up to 90 seconds and compares every leaf.
+   reads it back for up to 11 minutes (the API can serve an older file with this id for 10) and compares every
+   leaf.
 8. **Post.** With `REVSHARE_REQUIRE_APPROVAL=false` (the setting today) the job posts here and reads the posted
    epoch back. In approval mode it writes `/var/lib/normies-revshare/pending/<id>.json` instead and exits with code
    2, which pages Discord, until someone runs `approve <id>`.
@@ -167,8 +168,8 @@ It refuses if the file changed since it was built, re-checks the pool and the pu
 back and prints when claims open.
 
 To drop it instead: `sudo normies revshare reject <id>`. The file is withdrawn and the next run builds the range
-again. If the epoch turns out to be posted already, the file stays. Wait 10 minutes before starting that run (`sudo systemctl start normies-revshare.service`): the API may still
-serve the rejected file, and the run would fail its public-file check.
+again. If the epoch turns out to be posted already, the file stays. Start that run with `sudo systemctl start
+normies-revshare.service`.
 
 ### Claims open
 
@@ -203,7 +204,7 @@ normies-revshare.service`. If the server was down on the 1st, the timer runs the
 | `… does not serve epoch N` | The file is not public. | Check each hop: the file in `/var/lib/normies-revshare/epochs/`, nginx (`sudo normies status`), the API (`api.normies.art/revshare/status`). Then run again. |
 | `release() reverted` / `unwrap() reverted` / `postEpoch reverted`, or out of gas | Usually no gas on the job key. | Fund `0xa6d9…5915`, run again. |
 | `ACTION NEEDED: … lacks the POSTER role, so … was written as a Safe proposal` | The job key does not hold POSTER. | Treat as an incident unless you rotated the key on purpose. Either the Admin Safe grants POSTER to the job key (`grantRoles(<key>, 4)`) and you run again, or it executes the proposal file in `/var/lib/normies-revshare/proposals/` from its Transaction Builder after signers verify the file. |
-| `approve`: `the epoch file changed since it was built` | The file on disk differs from what was approved. | `reject` it, wait 10 minutes, run again. |
+| `approve`: `the epoch file changed since it was built` | The file on disk differs from what was approved. | `reject` it, run again. |
 | `… was posted (…) but the pool recorded something else` | The post did not record what was built. | Cancel it within 24 hours (below), then investigate. |
 
 ## Posting by hand

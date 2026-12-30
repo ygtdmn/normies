@@ -30,14 +30,15 @@ function isEpoch(read: EpochFile, epoch: EpochFile): boolean {
  */
 export async function confirmPublished(epoch: EpochFile): Promise<string> {
     const url = epochUrl(epoch.epochId);
-    // Up to 90 s: the API keeps a "not published" answer for a minute.
-    for (let attempt = 1; attempt <= 30; attempt++) {
+    // Up to 11 minutes: the API keeps a found file for 10, so an older one with this id can still be there.
+    for (let attempt = 0; attempt <= 66; attempt++) {
+        if (attempt === 1) console.log(`${url} does not serve this epoch yet; trying for up to 11 minutes`);
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 10_000));
         const res = await fetch(`${url}?check=${Date.now()}`).catch(() => null);
         if (res?.ok) {
             const read = (await res.json().catch(() => null)) as EpochFile | null;
             if (read && isEpoch(read, epoch)) return url;
         }
-        await new Promise((r) => setTimeout(r, 3_000));
     }
     throw new Error(`${url} does not serve epoch ${epoch.epochId} (root ${epoch.root}); check REVSHARE_DIR, the web server's /revshare-epochs/ path and the API`);
 }
