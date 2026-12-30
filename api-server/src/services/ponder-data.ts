@@ -16,6 +16,11 @@ export function isPonderNotFound(err: unknown): boolean {
     return err instanceof Error && err.message.startsWith("Ponder API 404");
 }
 
+/** True when the indexer could not answer: unreachable, slow, or an error of its own. */
+export function isPonderUnavailable(err: unknown): boolean {
+    return err instanceof Error && err.message.startsWith("Ponder API") && !isPonderNotFound(err);
+}
+
 export async function ponderFetch<T>(path: string): Promise<T> {
     let res: Response;
     try {
@@ -31,7 +36,17 @@ export async function ponderFetch<T>(path: string): Promise<T> {
         const body = await res.text().catch(() => "");
         throw new Error(`Ponder API ${res.status}: ${body}`);
     }
-    return res.json() as Promise<T>;
+    return readJson<T>(res);
+}
+
+async function readJson<T>(res: Response): Promise<T> {
+    try {
+        return (await res.json()) as T;
+    } catch (err) {
+        // The timeout covers the body too.
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Ponder API request failed: ${message}`);
+    }
 }
 
 export async function ponderPost<T>(path: string, body: unknown): Promise<T> {
@@ -51,7 +66,7 @@ export async function ponderPost<T>(path: string, body: unknown): Promise<T> {
         const text = await res.text().catch(() => "");
         throw new Error(`Ponder API ${res.status}: ${text}`);
     }
-    return res.json() as Promise<T>;
+    return readJson<T>(res);
 }
 
 async function ponderPut<T>(path: string, body: unknown): Promise<T> {
@@ -146,12 +161,14 @@ export interface StatsData {
     totalCanvasSinks: number;
 }
 
-export interface RaritySnapshotToken extends IndexedTokenData {
+export interface RaritySnapshotToken extends Pick<IndexedTokenData, "tokenId" | "traitsHex"> {
     owner: string | null;
-    canvas: IndexedCanvasState | null;
-    zombie: IndexedZombieState | null;
-    legendaryCanvas: IndexedLegendaryCanvasState | null;
+    canvas: Pick<IndexedCanvasState, "actionPoints" | "customized" | "gridSize" | "baseCleared"> | null;
+    zombie: { isZombie: boolean; attributesJson: string | null; bitmap?: `0x${string}` | null } | null;
+    legendaryCanvas: Pick<IndexedLegendaryCanvasState, "isLegendary" | "artistName"> | null;
+    /** The live snapshot has this count; past blocks, and an indexer that does not know `slim`, have the bitmaps. */
     displayPixelCount?: number | null;
+    rawImageData?: `0x${string}`;
 }
 
 export interface RaritySnapshotBurnHolder {
@@ -174,7 +191,7 @@ export interface RaritySnapshotData {
     recursiveBurnHolders: {
         wallets: RaritySnapshotBurnHolder[];
     };
-    agentBindings: AgentBindingData[];
+    agentBindings: Pick<AgentBindingData, "tokenId" | "timestamp">[];
     stats: {
         totalTokenData: number;
         totalOwners: number;
@@ -469,22 +486,29 @@ export async function getBurnedToken(
 //  Transforms
 // ──────────────────────────────────────────────
 
+/** The largest page the indexer returns. */
+const TRANSFORMS_PAGE_MAX = 100;
+
+/** A token's versions, oldest first: one page, or all of them when no limit is given. */
 export async function getTransformHistory(
     tokenId: number,
-    limit = 50,
+    limit?: number,
     offset = 0,
     includeBitmap = false,
 ): Promise<TransformData[]> {
-    // Only the default page (offset=0, full limit) goes through cache — paginated
-    // callers are rare and benefit less from a hit-rate boost than they suffer
-    // from cache pollution. The bitmap variant skips the cache: heavier payload,
-    // and cached no-bitmap rows would be missing transformBitmap.
-    if (!includeBitmap && offset === 0 && limit === 50) {
+    // Only the whole history goes through cache — paginated callers are rare and
+    // benefit less from a hit-rate boost than they suffer from cache pollution.
+    if (limit === undefined) {
         const cached = transformHistoryCache.get(tokenId) as TransformData[] | undefined;
         if (cached) return cached;
-        const fresh = await ponderFetch<TransformData[]>(`/transforms/${tokenId}?limit=${limit}&offset=${offset}`);
-        transformHistoryCache.set(tokenId, fresh);
-        return fresh;
+        const all: TransformData[] = [];
+        let page: TransformData[];
+        do {
+            page = await ponderFetch(`/transforms/${tokenId}?limit=${TRANSFORMS_PAGE_MAX}&offset=${all.length}`);
+            all.push(...page);
+        } while (page.length === TRANSFORMS_PAGE_MAX);
+        transformHistoryCache.set(tokenId, all);
+        return all;
     }
     const bitmapParam = includeBitmap ? "&bitmap=true" : "";
     return ponderFetch(`/transforms/${tokenId}?limit=${limit}&offset=${offset}${bitmapParam}`);
@@ -532,12 +556,14 @@ export async function getStats(): Promise<StatsData> {
 export async function getRaritySnapshot(tokenContract?: string, blockNumber?: bigint | number | string): Promise<RaritySnapshotData> {
     const params = new URLSearchParams();
     if (tokenContract) params.set("tokenContract", tokenContract.toLowerCase());
-    const qs = params.toString();
     if (blockNumber !== undefined) {
+        const qs = params.toString();
         const path = `/rarity/snapshot/block/${blockNumber.toString()}`;
         return ponderFetch<RaritySnapshotData>(qs ? `${path}?${qs}` : path);
     }
-    return ponderFetch<RaritySnapshotData>(qs ? `/rarity/snapshot?${qs}` : "/rarity/snapshot");
+    // Only the fields above, not the rows they come from.
+    params.set("slim", "1");
+    return ponderFetch<RaritySnapshotData>(`/rarity/snapshot?${params.toString()}`);
 }
 
 // ──────────────────────────────────────────────

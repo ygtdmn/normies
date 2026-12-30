@@ -8,7 +8,7 @@
 #
 # So the fork is exactly what mainnet will be after the cutover: every v2 ticket holder registered on v3 with its
 # balance, pools, agent link and skin purchases, v2 paused and empty. If the fork block is already after the mainnet
-# cutover (v2 paused), the live v3 addresses are taken from broadcast/DeployArena.s.sol/1/run-latest.json instead.
+# cutover (v2 paused), the live v3 deployment is used instead: the V3_ addresses below, the ones in README.md.
 #
 # No clock: the contracts never read the time. The app's worker starts rounds on its schedule (Monday 20:00
 # Europe/Berlin, or a planned start set in the admin panel) and pays out after the team approves the results; the
@@ -66,6 +66,13 @@ ROLE_CANVAS_HOLDER=0xF14f2852e1fD6A4108156054AF49B3915dc40E2e  # holds ROLE_CANV
 SAFE=0xAF8e9BDcF6463EA1f50f8f70ECF13d85a092a1Aa          # Admin Safe: owns v2, and v3 right after the cutover
 V2_STORE=0x980D97E7B77Cd204707daedA6C9E51FbcAE84E1e
 V2_QUEUE=0xEAB672382b3d717F84352C0A63ae264C6A31b903
+# The live v3 deployment (README.md). Replace an address here when a logic contract is replaced.
+V3_STORE=0x235403069C8516369Eb36d29bb1a498a469Ab9f0
+V3_ARENA=0x821D175F6b1B271bA3c62E63270157e6Ad48018B
+V3_QUEUE=0x5E7A4410375Ce710C04957aa9Ae33467ffD1f9d0
+V3_SKINS=0x3F298B7b7d5300Aab34a22470b8d1d54b8b30A05
+V3_MIGRATOR=0x16f8620B88cDee0EecF783735f00b7AEACD540Fd
+V3_BLOCK=26421432
 
 # Anvil account #0 owns all four v3 contracts once up is done: the admin wallet (it signs the admin panel's on-chain
 # actions at /admin). Public, well-known test keys; on mainnet these accounts carry EIP-7702 drainer delegations,
@@ -120,7 +127,8 @@ start_anvil() {
   if cast block-number --rpc-url $RPC > /dev/null 2>&1 || ss -ltn 2>/dev/null | grep -q ":$PORT "; then
     echo "port $PORT is already in use; run $0 down first" >&2; exit 1
   fi
-  local fork_block=${FORK_BLOCK:-$(cast block-number --rpc-url "$FORK_RPC")}
+  local fork_block=${FORK_BLOCK:-}
+  [ -n "$fork_block" ] || fork_block=$(cast block-number --rpc-url "$FORK_RPC")
   # Detached with every stream redirected, so nothing keeps this script's output open after it exits.
   (cd "$STATE" && exec nohup anvil --fork-url "$FORK_RPC" --fork-block-number "$fork_block" --chain-id 31337 \
     --auto-impersonate --port $PORT --slots-in-an-epoch 1 > anvil.log 2>&1 < /dev/null &) > /dev/null 2>&1
@@ -174,36 +182,38 @@ previous_db() {
   case "$from" in 31337:*) echo "$file";; *) echo "  $file belongs to chain ${from%%:*}, not the fork; nothing imported" >&2;; esac
 }
 
-# v3 addresses and the storage's deployment block from a DeployArena broadcast, into $STATE/addresses.env.
-write_addresses() {
+# The addresses of a DeployArena broadcast and the storage's deployment block, into $STATE/addresses.env.
+broadcast_addresses() {
   local j=$1 store block
   store=$(jq -r '.returns.store.value' "$j")
   block=$(jq -r --arg a "${store,,}" '.receipts[] | select((.contractAddress // "") | ascii_downcase == $a) | .blockNumber' "$j" | head -1)
   [ -n "$block" ] && [ "$block" != "null" ] || { echo "no deployment receipt for the storage in $j" >&2; exit 1; }
+  write_addresses "$store" "$(jq -r '.returns.arena.value' "$j")" "$(jq -r '.returns.queue.value' "$j")" \
+    "$(jq -r '.returns.skins.value' "$j")" "$(jq -r '.returns.migrator.value' "$j")" $((block))
+}
+
+write_addresses() {  # <store> <arena> <queue> <skins> <migrator> <storage deployment block>
   cat > "$STATE/addresses.env" <<EOT
-ARENA_STORAGE_CONTRACT=$store
-ARENA_CONTRACT=$(jq -r '.returns.arena.value' "$j")
-ARENA_QUEUE_CONTRACT=$(jq -r '.returns.queue.value' "$j")
-ARENA_SKINS_CONTRACT=$(jq -r '.returns.skins.value' "$j")
-ARENA_MIGRATOR=$(jq -r '.returns.migrator.value' "$j")
-ARENA_DEPLOYMENT_BLOCK=$((block))
+ARENA_STORAGE_CONTRACT=$1
+ARENA_CONTRACT=$2
+ARENA_QUEUE_CONTRACT=$3
+ARENA_SKINS_CONTRACT=$4
+ARENA_MIGRATOR=$5
+ARENA_DEPLOYMENT_BLOCK=$6
 # v2, paused and emptied by the cutover
 ARENA_V2_STORAGE=$V2_STORE
 EOT
   . "$STATE/addresses.env"
   [ "$(cast code "$ARENA_STORAGE_CONTRACT" --rpc-url $RPC)" != "0x" ] || { echo "the v3 storage has no code on the fork" >&2; exit 1; }
-  [ "${ARENA_STORAGE_CONTRACT,,}" != "${V2_STORE,,}" ] || { echo "$j is the v2 deployment, not v3" >&2; exit 1; }
+  [ "${ARENA_STORAGE_CONTRACT,,}" != "${V2_STORE,,}" ] || { echo "the storage is the v2 one, not v3" >&2; exit 1; }
 }
 
 # The real cutover against this fork, unless mainnet already went through it at the fork block.
 cutover() {
   mkdir -p "$CUTOVER_DIR"
   if [ "$(c $V2_QUEUE "paused()(bool)")" = "true" ]; then
-    local j="$ROOT/broadcast/DeployArena.s.sol/1/run-latest.json"
-    echo "v2 is already paused at the fork block: using the live v3 deployment from $j"
-    [ -f "$j" ] && [ "$(jq -r '.returns.migrator.value // empty' "$j")" != "" ] \
-      || { echo "$j is missing or is not the v3 deployment; fork at a block before the cutover (FORK_BLOCK)" >&2; exit 1; }
-    write_addresses "$j"
+    echo "v2 is already paused at the fork block: using the live v3 deployment (storage $V3_STORE)"
+    write_addresses $V3_STORE $V3_ARENA $V3_QUEUE $V3_SKINS $V3_MIGRATOR $V3_BLOCK
     return
   fi
   echo "running the v2 -> v3 cutover on the fork (log: $STATE/cutover.log)"
@@ -212,7 +222,7 @@ cutover() {
   [ "$(c "$(jq -r '.returns.migrator.value' "$CUTOVER_DIR/broadcast/DeployArena.s.sol/31337/run-latest.json" 2>/dev/null || echo 0x0000000000000000000000000000000000000000)" "finished()(bool)" 2>/dev/null)" = "true" ] \
     && [ "$(c $V2_QUEUE "paused()(bool)")" = "true" ] \
     || { echo "the cutover did not finish, see $STATE/cutover.log" >&2; exit 1; }
-  write_addresses "$CUTOVER_DIR/broadcast/DeployArena.s.sol/31337/run-latest.json"
+  broadcast_addresses "$CUTOVER_DIR/broadcast/DeployArena.s.sol/31337/run-latest.json"
 }
 
 # Agent id of Normie $1: the one bound on mainnet (the world only seats agents the Normies API knows), or, if it has

@@ -1,11 +1,12 @@
+import { LRUCache } from "lru-cache";
 import { hexToBytes } from "viem";
+import { publicClient } from "./chain.js";
 import { countPixels, decodeTraits } from "../lib/traits.js";
 import { generatePersona } from "../lib/persona.js";
 import { parseZombieAttributes } from "./zombie-data.js";
 import { buildLivePersona } from "./persona-live.js";
 import {
     getRaritySnapshot,
-    type AgentBindingData,
     type RaritySnapshotData,
     type RaritySnapshotToken,
 } from "./ponder-data.js";
@@ -13,7 +14,20 @@ import { getListingSnapshot, getListingsStatus, type RarityListing } from "./rar
 import { NORMIES_ADDRESS, RARITY_CACHE_TTL_MS } from "../config.js";
 
 const TOTAL_SUPPLY = 10_000;
-const HISTORICAL_RARITY_CACHE_MAX = 32;
+/** Each one is a whole collection in memory. */
+const HISTORICAL_RARITY_CACHE_MAX = 8;
+/** Below the chain's head by this many blocks (about a day), a collection does not change any more. */
+const SETTLED_BLOCKS = 7_200n;
+const SETTLED_CACHE_TTL_MS = 60 * 60_000;
+/** A caller's node may be a little ahead of ours. */
+const HEAD_MARGIN_BLOCKS = 25n;
+/** Past collections that may wait to be built; one is built at a time. */
+const HISTORICAL_QUEUE_MAX = 10;
+/** An expired collection is still served while the next one builds, up to this age. Kept short: Vercel may pause that
+ *  build once the request that started it is answered. */
+const COLLECTION_MAX_STALE_MS = 2 * 60_000;
+/** A requested refresh rebuilds a collection at least this old; a younger one is the answer. */
+const REFRESH_MIN_AGE_MS = 10_000;
 const OPENSEA_ITEM_URL = `https://opensea.io/item/ethereum/${NORMIES_ADDRESS.toLowerCase()}`;
 
 const THE100 = new Set([
@@ -94,36 +108,84 @@ export interface CollectionSnapshot {
     agentTotal: number;
 }
 
-let collectionCache: { value: CollectionSnapshot; expiresAt: number } | null = null;
-const historicalCollectionCache = new Map<string, { value: CollectionSnapshot; expiresAt: number }>();
+let collectionCache: CollectionSnapshot | null = null;
+let collectionBuild: Promise<CollectionSnapshot> | null = null;
+const historicalCollectionCache = new LRUCache<string, CollectionSnapshot>({
+    max: HISTORICAL_RARITY_CACHE_MAX,
+    ttl: RARITY_CACHE_TTL_MS,
+});
+/** Builds that wait or run, by block. */
+const historicalBuilds = new Map<string, Promise<CollectionSnapshot>>();
+let lastHistoricalBuild: Promise<unknown> = Promise.resolve();
+/** The highest block the chain is known to have reached. */
+let knownHead = 0n;
 
-export async function getRarityCollection(force = false): Promise<CollectionSnapshot> {
-    if (!force && collectionCache && collectionCache.expiresAt > Date.now()) {
-        return collectionCache.value;
-    }
-
-    const snapshot = await getRaritySnapshot(NORMIES_ADDRESS);
-    const value = buildCollectionFromSnapshot(snapshot);
-    collectionCache = { value, expiresAt: Date.now() + RARITY_CACHE_TTL_MS };
-    return value;
+function collectionAge(): number {
+    return collectionCache ? Date.now() - collectionCache.updatedAt : Infinity;
 }
 
-export async function getHistoricalRarityCollection(blockNumber: bigint, force = false): Promise<CollectionSnapshot> {
+/** One build at a time: anyone who needs a newer collection while one is being built gets that build. */
+function buildCollection(): Promise<CollectionSnapshot> {
+    collectionBuild ??= getRaritySnapshot(NORMIES_ADDRESS)
+        .then((snapshot) => (collectionCache = buildCollectionFromSnapshot(snapshot)))
+        .finally(() => {
+            collectionBuild = null;
+        });
+    return collectionBuild;
+}
+
+export async function getRarityCollection(): Promise<CollectionSnapshot> {
+    const age = collectionAge();
+    if (collectionCache && age < RARITY_CACHE_TTL_MS) return collectionCache;
+
+    if (!collectionCache || age >= COLLECTION_MAX_STALE_MS) return buildCollection();
+    // Nobody waits for this build: a failure is logged here and the next request starts another.
+    if (!collectionBuild) buildCollection().catch((err) => console.error("[ERROR] rarity collection refresh:", err));
+    return collectionCache;
+}
+
+/** Why the collection at this block cannot be asked for right now, or null. */
+export async function historicalBlockError(
+    blockNumber: bigint,
+): Promise<{ error: string; status: 400 | 503 } | null> {
+    if (blockNumber > knownHead) {
+        try {
+            const head = await publicClient.getBlockNumber();
+            if (head > knownHead) knownHead = head;
+        } catch (err) {
+            // The indexer can still answer without the node.
+            console.error("[ERROR] chain head:", err);
+            return null;
+        }
+        if (blockNumber > knownHead + HEAD_MARGIN_BLOCKS) return { error: "blockNumber is not on the chain yet", status: 400 };
+    }
+    const key = blockNumber.toString();
+    if (historicalCollectionCache.has(key) || historicalBuilds.has(key)) return null;
+    if (historicalBuilds.size < HISTORICAL_QUEUE_MAX) return null;
+    return { error: "Too many past blocks are being read right now. Try again in a moment.", status: 503 };
+}
+
+/** Builds one past collection at a time; everyone who asks for the same block gets the same build. */
+export async function getHistoricalRarityCollection(blockNumber: bigint): Promise<CollectionSnapshot> {
     const key = blockNumber.toString();
     const cached = historicalCollectionCache.get(key);
-    if (!force && cached && cached.expiresAt > Date.now()) {
-        return cached.value;
-    }
+    if (cached) return cached;
 
-    const snapshot = await getRaritySnapshot(NORMIES_ADDRESS, key);
-    const value = buildCollectionFromSnapshot(snapshot);
-    historicalCollectionCache.set(key, { value, expiresAt: Date.now() + RARITY_CACHE_TTL_MS });
-    while (historicalCollectionCache.size > HISTORICAL_RARITY_CACHE_MAX) {
-        const oldestKey = historicalCollectionCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        historicalCollectionCache.delete(oldestKey);
+    let build = historicalBuilds.get(key);
+    if (!build) {
+        build = lastHistoricalBuild
+            .then(() => getRaritySnapshot(NORMIES_ADDRESS, key))
+            .then((snapshot) => {
+                const value = buildCollectionFromSnapshot(snapshot);
+                const settled = blockNumber + SETTLED_BLOCKS <= knownHead;
+                historicalCollectionCache.set(key, value, { ttl: settled ? SETTLED_CACHE_TTL_MS : RARITY_CACHE_TTL_MS });
+                return value;
+            })
+            .finally(() => historicalBuilds.delete(key));
+        historicalBuilds.set(key, build);
+        lastHistoricalBuild = build.catch(() => {});
     }
-    return value;
+    return build;
 }
 
 function buildCollectionFromSnapshot(snapshot: RaritySnapshotData): CollectionSnapshot {
@@ -207,13 +269,13 @@ function listRarityNormiesFromCollection(
 
     const pxTier = params.get("px_tier");
     if (pxTier) {
-        const tiers = pxTier.split(",");
+        const tiers = new Set(pxTier.split(","));
         items = items.filter((token) => {
             const pixels = Number(attributeValue(token, "Pixel Count"));
-            return tiers.some((tier) =>
-                (tier === "low" && pixels <= 490) ||
-                (tier === "mid" && pixels >= 491 && pixels <= 890) ||
-                (tier === "high" && pixels >= 891),
+            return (
+                (tiers.has("low") && pixels <= 490) ||
+                (tiers.has("mid") && pixels >= 491 && pixels <= 890) ||
+                (tiers.has("high") && pixels >= 891)
             );
         });
     }
@@ -224,7 +286,8 @@ function listRarityNormiesFromCollection(
         items = items.filter((token) => ids.has(token.id));
     }
 
-    items = applyTraitFilters(items, params);
+    const traitFilters = parseTraitFilters(params);
+    if (traitFilters.length > 0) items = items.filter((token) => traitFilters.every((matches) => matches(token)));
     items.sort(sorter(sort, order, listings));
 
     const page = Math.max(1, Number(params.get("page") ?? 1) || 1);
@@ -284,7 +347,7 @@ export async function getHistoricalRarityNormie(blockNumber: bigint, tokenId: nu
 }
 
 export async function refreshRarityNormie(tokenId: number) {
-    await getRarityCollection(true);
+    if (collectionAge() >= REFRESH_MIN_AGE_MS) await buildCollection();
     return getRarityNormie(tokenId);
 }
 
@@ -499,12 +562,12 @@ function displayPixelCount(token: RaritySnapshotToken): number {
     if (token.zombie?.isZombie && token.zombie.bitmap) {
         return countPixels(hexToBytes(token.zombie.bitmap));
     }
-    return countPixels(hexToBytes(token.rawImageData));
+    return countPixels(hexToBytes(token.rawImageData!));
 }
 
-function buildAgentMaps(bindings: AgentBindingData[]) {
+function buildAgentMaps(bindings: RaritySnapshotData["agentBindings"]) {
     const sorted = [...bindings].sort((a, b) => Number(BigInt(a.timestamp) - BigInt(b.timestamp)) || Number(BigInt(a.tokenId) - BigInt(b.tokenId)));
-    const byId = new Map<number, AgentBindingData>();
+    const byId = new Map<number, (typeof bindings)[number]>();
     const orderById = new Map<number, number>();
     sorted.forEach((binding, index) => {
         const tokenId = Number(binding.tokenId);
@@ -611,41 +674,49 @@ function parseSort(params: URLSearchParams): { sort: string; order: 1 | -1 } {
     return { sort: sort || "rank", order: orderRaw === "desc" ? -1 : 1 };
 }
 
-function applyTraitFilters(tokens: RarityToken[], params: URLSearchParams): RarityToken[] {
-    let items = tokens;
-    for (const [key, val] of params.entries()) {
-        if (!val) continue;
-        if (key.startsWith("trait_") && key.endsWith("_min")) {
+/** Every trait with a value filter and a min and max comes to fewer than this. */
+export const MAX_TRAIT_FILTERS = 40;
+
+/** The different `trait_*` filters of a request; a repeated one changes nothing. */
+function traitParams(params: URLSearchParams): Map<string, [key: string, val: string]> {
+    const filters = new Map<string, [string, string]>();
+    for (const [key, val] of params) {
+        if (val && key.startsWith("trait_")) filters.set(`${key}=${val}`, [key, val]);
+    }
+    return filters;
+}
+
+export function hasTooManyTraitFilters(params: URLSearchParams): boolean {
+    return traitParams(params).size > MAX_TRAIT_FILTERS;
+}
+
+function parseTraitFilters(params: URLSearchParams): Array<(token: RarityToken) => boolean> {
+    return [...traitParams(params).values()].map(([key, val]) => {
+        if (key.endsWith("_min")) {
             const traitType = key.slice(6, -4).replace(/_/g, " ");
             const minVal = Number.parseFloat(val);
-            items = items.filter((token) => Number(attributeValue(token, traitType)) >= minVal);
-        } else if (key.startsWith("trait_") && key.endsWith("_max")) {
+            return (token) => Number(attributeValue(token, traitType)) >= minVal;
+        }
+        if (key.endsWith("_max")) {
             const traitType = key.slice(6, -4).replace(/_/g, " ");
             const maxVal = Number.parseFloat(val);
-            items = items.filter((token) => Number(attributeValue(token, traitType)) <= maxVal);
-        } else if (key.startsWith("trait_")) {
-            const traitType = key.slice(6).replace(/_/g, " ");
-            const allowed = val.split(",").map((item) => item.trim());
-            items = items.filter((token) => {
-                const attr = attributeValue(token, traitType);
-                return attr !== undefined && allowed.includes(String(attr));
-            });
+            return (token) => Number(attributeValue(token, traitType)) <= maxVal;
         }
-    }
-    return items;
+        const traitType = key.slice(6).replace(/_/g, " ");
+        const allowed = new Set(val.split(",").map((item) => item.trim()));
+        return (token) => {
+            const attr = attributeValue(token, traitType);
+            return attr !== undefined && allowed.has(String(attr));
+        };
+    });
 }
 
 function sorter(sort: string, order: 1 | -1, listings: Map<number, RarityListing>) {
     const getAttr = (token: RarityToken, trait: string) => Number(attributeValue(token, trait)) || 0;
-    const getPrice = (token: RarityToken) => {
-        const price = listings.get(token.id)?.priceEth;
-        return typeof price === "number" && Number.isFinite(price) ? price : Infinity;
-    };
-    const safeCmp = (a: number, b: number) => {
-        if (a === b) return 0;
-        if (!Number.isFinite(a)) return 1;
-        if (!Number.isFinite(b)) return -1;
-        return a - b;
+    /** In the asked order, with the Normies that have no such value last in both orders. */
+    const missingLast = (a: number | undefined, b: number | undefined) => {
+        if (a === undefined || b === undefined) return Number(a === undefined) - Number(b === undefined);
+        return (a - b) * order;
     };
     return (a: RarityToken, b: RarityToken) => {
         if (sort === "id") return (a.id - b.id) * order;
@@ -653,14 +724,28 @@ function sorter(sort: string, order: 1 | -1, listings: Map<number, RarityListing
         if (sort === "level") return (getAttr(a, "Level") - getAttr(b, "Level")) * order;
         if (sort === "action_points") return (getAttr(a, "Action Points") - getAttr(b, "Action Points")) * order;
         if (sort === "pixel_count") return (getAttr(a, "Pixel Count") - getAttr(b, "Pixel Count")) * order;
-        if (sort === "price") return safeCmp(getPrice(a), getPrice(b)) * order || a.rank - b.rank;
-        if (sort === "awake_registered") return ((a.agentOrder ?? 0) - (b.agentOrder ?? 0)) * order || a.rank - b.rank;
+        if (sort === "price") {
+            return missingLast(listings.get(a.id)?.priceEth, listings.get(b.id)?.priceEth) || a.rank - b.rank;
+        }
+        if (sort === "awake_registered") return missingLast(a.agentOrder, b.agentOrder) || a.rank - b.rank;
         return (a.rank - b.rank) * order;
     };
 }
 
+/** Each token's attributes by lowercase trait type. Kept beside the token, whose own fields go out in responses. */
+const attributeMaps = new WeakMap<RarityToken, Map<string, string | number>>();
+
 function attributeValue(token: RarityToken, traitType: string): string | number | undefined {
-    return token.attributes.find((attr) => attr.trait_type.toLowerCase() === traitType.toLowerCase())?.value;
+    let values = attributeMaps.get(token);
+    if (!values) {
+        values = new Map();
+        for (const { trait_type, value } of token.attributes) {
+            const key = trait_type.toLowerCase();
+            if (!values.has(key)) values.set(key, value);
+        }
+        attributeMaps.set(token, values);
+    }
+    return values.get(traitType.toLowerCase());
 }
 
 function getFloorPrice(listings: Map<number, RarityListing>): number | null {

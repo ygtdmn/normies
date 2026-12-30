@@ -11,6 +11,7 @@
 import { NORMIES_ADDRESS } from "../config.js";
 import { getAllAgentBindings, type AgentBindingData } from "./ponder-data.js";
 import { buildAgentIdentity } from "./persona-live.js";
+import { warmTokenData } from "./token-data.js";
 
 export interface AgentIndexEntry {
     agentId: string;
@@ -58,6 +59,8 @@ async function rebuild(): Promise<AgentIndexEntry[]> {
             sort: "asc",
         });
         all.push(...res.bindings);
+        // The names come from the traits. What this does not get, enrich() reads token by token.
+        await warmTokenData(res.bindings.map((b) => Number(b.tokenId))).catch(() => {});
         if (!res.hasMore || res.bindings.length === 0) break;
         cursor = BigInt(res.bindings[res.bindings.length - 1].agentId);
     }

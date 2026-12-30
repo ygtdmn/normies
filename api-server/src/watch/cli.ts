@@ -1,18 +1,18 @@
 import "dotenv/config";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createPublicClient, decodeEventLog, http, toEventSelector, type AbiEvent, type Hex, type Log } from "viem";
+import { createPublicClient, decodeEventLog, http, parseAbi, toEventSelector, type AbiEvent, type Hex, type Log } from "viem";
 import { mainnet } from "viem/chains";
-import { ADMIN_SAFE, CONTRACTS, SAFES, WATCHED_EVENTS, nameOf, type Severity } from "./contracts.js";
+import { ADMIN_SAFE, CONTRACTS, SAFES, nameOf, severityOf, type Severity } from "./contracts.js";
 import { ABI, describeCall, formatValue, safeCalls } from "./decode.js";
 
 /**
  * Watches the Normies contracts and Safes on mainnet and posts every admin event and every Safe transaction to
  * Discord, grouped per transaction. Urgent ones (ownership, roles, writers, money routes, epochs, any Admin Safe
- * transaction, any Safe signer change) mention DISCORD_MENTION. It resumes from the last block it finished, so a
- * restart or a crash never skips a block.
+ * transaction, any Safe signer change) mention DISCORD_MENTION. It resumes from the last block it finished, and a
+ * block is finished once Discord has taken its messages, so a restart, a crash or an outage never skips one.
  *
- * Env: RPC_URL, DISCORD_WEBHOOK_URL; optional DISCORD_MENTION, WATCHER_STATE (/var/lib/normies-watcher/state.json),
+ * Env: RPC_URL, DISCORD_WEBHOOK_URL (not for replay); optional DISCORD_MENTION, WATCHER_STATE (/var/lib/normies-watcher/state.json),
  * WATCH_FROM_BLOCK (first start only; default the current block), CONFIRMATIONS (3), POLL_SECONDS (30),
  * CHUNK_BLOCKS (500), ADMIN_SAFE, OPERATIONS_SAFE.
  */
@@ -28,9 +28,13 @@ const DOWN_ALERT_MS = 10 * 60_000;
 if (!RPC_URL) throw new Error("RPC_URL is not set");
 const client = createPublicClient({ chain: mainnet, transport: http(RPC_URL, { timeout: 30_000, retryCount: 2 }) });
 
-const events = (ABI as readonly AbiEvent[]).filter((e) => e.type === "event" && e.name in WATCHED_EVENTS);
-const topics = [...new Set(events.map((e) => toEventSelector(e)))];
-const eventByTopic = new Map(events.map((e) => [toEventSelector(e).toLowerCase(), e.name]));
+const eventByTopic = new Map(
+    (ABI as readonly AbiEvent[]).flatMap((e) => {
+        const severity = e.type === "event" ? severityOf(e) : undefined;
+        return severity ? [[toEventSelector(e), { name: e.name, severity }] as const] : [];
+    }),
+);
+const topics = [...eventByTopic.keys()];
 const addresses = [...Object.keys(CONTRACTS), ...Object.keys(SAFES)] as Hex[];
 
 // ──────────────────────────────────────────────
@@ -44,20 +48,21 @@ function redactKeys(text: string): string {
         .replace(/([?&](?:api[-_]?key|key|token)=)[^&\s"]+/gi, "$1<redacted>");
 }
 
+/** Posts a message, or throws when Discord did not take it, so nothing counts as reported that was not. */
 async function discord(content: string): Promise<void> {
-    if (!WEBHOOK) {
-        console.log(`[discord disabled] ${content}`);
-        return;
-    }
+    if (!WEBHOOK) throw new Error("DISCORD_WEBHOOK_URL is not set");
     for (let i = 0; i < content.length; i += 1900) {
         const chunk = content.slice(i, i + 1900);
-        for (let attempt = 0; attempt < 5; attempt++) {
+        for (let attempt = 1; ; attempt++) {
             const res = await fetch(WEBHOOK, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({ content: chunk, allowed_mentions: { parse: ["users", "roles", "everyone"] } }),
             }).catch(() => null);
-            if (res && res.status !== 429 && res.ok) break;
+            if (res?.ok) break;
+            const problem = `Discord did not take a message (${res ? `HTTP ${res.status}` : "no answer"}, attempt ${attempt} of 5)`;
+            if (attempt === 5) throw new Error(problem);
+            console.error(problem);
             const wait = res?.status === 429 ? Number((await res.json().catch(() => ({})) as { retry_after?: number }).retry_after ?? 2) : 5;
             await new Promise((r) => setTimeout(r, Math.ceil(wait * 1000)));
         }
@@ -68,29 +73,61 @@ async function discord(content: string): Promise<void> {
 //  State
 // ──────────────────────────────────────────────
 
+/** The last finished block; null on a first start, and when WATCH_FROM_BLOCK can stand in for a damaged file. */
 function loadState(): bigint | null {
     if (!existsSync(STATE)) return null;
     try {
         return BigInt((JSON.parse(readFileSync(STATE, "utf8")) as { lastBlock: string }).lastBlock);
     } catch {
-        return null;
+        if (process.env.WATCH_FROM_BLOCK) return null;
+        throw new Error(`${STATE} cannot be read, so the last finished block is unknown: write {"lastBlock":"<block>"} to it, or set WATCH_FROM_BLOCK`);
     }
 }
 
 function saveState(lastBlock: bigint): void {
     mkdirSync(dirname(STATE), { recursive: true });
-    writeFileSync(STATE, `${JSON.stringify({ lastBlock: lastBlock.toString(), at: new Date().toISOString() })}\n`);
+    // Written beside it and renamed, so a stop halfway through leaves the previous file.
+    writeFileSync(`${STATE}.tmp`, `${JSON.stringify({ lastBlock: lastBlock.toString(), at: new Date().toISOString() })}\n`, { flush: true });
+    renameSync(`${STATE}.tmp`, STATE);
 }
 
 // ──────────────────────────────────────────────
 //  One transaction, one message
 // ──────────────────────────────────────────────
 
-const RANK: Record<Severity, number> = { notice: 0, urgent: 1 };
+const MAX_EVENT_LINES = 30;
+
+/** Said once below a transaction's events. */
+const EXPLAINED: Record<string, string> = {
+    OwnershipHandoverRequested:
+        "Anyone can request this for their own address: it expires in 48 hours and does nothing unless the Admin Safe " +
+        "signs completeOwnershipHandover for it. Never sign that for an address you did not set up yourself.",
+    EpochPosted:
+        "Expected only from the monthly job (the 1st, about 03:00 to 07:00 UTC, and its own message names this epoch and " +
+        "transaction) or right after you ran `sudo normies revshare approve`. Anything else: treat the poster key as stolen. The " +
+        "Operations Safe sends cancelEpoch(id) + pool.setPaused(true) in one batch NOW, then the Admin Safe revokes the poster role.",
+};
+
+const rolesAbi = parseAbi(["function rolesOf(address user) view returns (uint256)"]);
+
+/** Whether a RolesUpdated left the user with the roles they had. Renouncing emits it too, for any caller. */
+async function rolesUnchanged(log: Log, args: { user?: Hex; roles?: bigint }): Promise<boolean> {
+    if (!args.user || log.blockNumber == null) return false;
+    const before = await client
+        .readContract({ address: log.address, abi: rolesAbi, functionName: "rolesOf", args: [args.user], blockNumber: BigInt(log.blockNumber) - 1n })
+        .catch(() => null);
+    return before !== null && before === args.roles;
+}
+
+const urgentFirst = <T extends { severity: Severity }>(list: T[]): T[] => [
+    ...list.filter((x) => x.severity === "urgent"),
+    ...list.filter((x) => x.severity !== "urgent"),
+];
 
 async function describeTransaction(hash: Hex, logs: Log[]): Promise<{ severity: Severity; text: string }> {
-    let severity: Severity = "notice";
-    const lines: string[] = [];
+    // Identical events share a line, so the size of a message does not depend on how often one repeats.
+    const seen = new Map<string, { name: string; severity: Severity; count: number }>();
+    const roles = new Map<string, boolean>();
     let safeExecuted: string | null = null;
 
     for (const log of logs) {
@@ -100,31 +137,35 @@ async function describeTransaction(hash: Hex, logs: Log[]): Promise<{ severity: 
         } catch {
             // Watched by topic but laid out differently (another Safe version): still reported, undecoded.
         }
-        const name = decoded ? String(decoded.eventName) : (eventByTopic.get(String(log.topics[0]).toLowerCase()) ?? "unknown event");
-        let s = WATCHED_EVENTS[name] ?? "notice";
+        const watched = eventByTopic.get(String(log.topics[0]).toLowerCase() as Hex);
+        const name = decoded ? String(decoded.eventName) : (watched?.name ?? "unknown event");
+        let severity = watched?.severity ?? "notice";
+        let line: string;
         const emitter = log.address.toLowerCase();
         if (name === "ExecutionSuccess" || name === "ExecutionFailure") {
             safeExecuted = emitter;
-            if (emitter === ADMIN_SAFE || name === "ExecutionFailure") s = "urgent";
-            lines.push(`${name === "ExecutionSuccess" ? "executed" : "FAILED"}: ${nameOf(emitter)} transaction`);
+            if (emitter === ADMIN_SAFE || name === "ExecutionFailure") severity = "urgent";
+            line = `${name === "ExecutionSuccess" ? "executed" : "FAILED"}: ${nameOf(emitter)} transaction`;
         } else {
             const args = decoded?.args && typeof decoded.args === "object" ? Object.entries(decoded.args as unknown as Record<string, unknown>) : [];
-            lines.push(`${nameOf(emitter)}.${name}(${decoded ? args.map(([k, v]) => `${k}=${formatValue(v)}`).join(", ") : "undecoded"})`);
+            line = `${nameOf(emitter)}.${name}(${decoded ? args.map(([k, v]) => `${k}=${formatValue(v)}`).join(", ") : "undecoded"})`;
         }
-        if (RANK[s] > RANK[severity]) severity = s;
-        if (name === "OwnershipHandoverRequested") {
-            lines.push(
-                "Anyone can request this for their own address: it expires in 48 hours and does nothing unless the Admin Safe " +
-                    "signs completeOwnershipHandover for it. Never sign that for an address you did not set up yourself.",
-            );
+        if (name === "RolesUpdated") {
+            const key = `${emitter} ${line}`;
+            if (!roles.has(key)) roles.set(key, await rolesUnchanged(log, (decoded?.args ?? {}) as { user?: Hex; roles?: bigint }));
+            if (roles.get(key)) {
+                severity = "notice";
+                line += " (no change)";
+            }
         }
-        if (name === "EpochPosted") {
-            lines.push(
-                "If you did not just run `sudo normies revshare approve`, treat the poster key as stolen: the Operations Safe sends " +
-                    "cancelEpoch(id) + pool.setPaused(true) in one batch NOW, then the Admin Safe revokes the poster role.",
-            );
-        }
+        seen.set(line, { name, severity, count: (seen.get(line)?.count ?? 0) + 1 });
     }
+
+    const found = urgentFirst([...seen].map(([line, event]) => ({ ...event, text: event.count > 1 ? `${line} x${event.count}` : line })));
+    const severity = found[0]?.severity ?? "notice";
+    const lines = found.slice(0, MAX_EVENT_LINES).map((event) => event.text);
+    if (found.length > MAX_EVENT_LINES) lines.push(`and ${found.length - MAX_EVENT_LINES} more, see the transaction`);
+    lines.push(...new Set(found.flatMap(({ name }) => EXPLAINED[name] ?? [])));
 
     // Name what a Safe did, call by call.
     if (safeExecuted) {
@@ -146,6 +187,9 @@ async function describeTransaction(hash: Hex, logs: Log[]): Promise<{ severity: 
     };
 }
 
+/** Transactions already reported from the range being scanned, so a retry sends only what is missing. */
+const reported = new Set<Hex>();
+
 async function scan(from: bigint, to: bigint): Promise<void> {
     const logs = (await client.request({
         method: "eth_getLogs",
@@ -158,11 +202,14 @@ async function scan(from: bigint, to: bigint): Promise<void> {
         list.push(parsed);
         byTx.set(log.transactionHash!, list);
     }
-    for (const [hash, txLogs] of byTx) {
-        const { text } = await describeTransaction(hash, txLogs);
+    const messages: { severity: Severity; text: string; hash: Hex }[] = [];
+    for (const [hash, txLogs] of byTx) if (!reported.has(hash)) messages.push({ ...(await describeTransaction(hash, txLogs)), hash });
+    for (const { hash, text } of urgentFirst(messages)) {
         console.log(text.replace(/\n/g, " | "));
         await discord(text);
+        reported.add(hash);
     }
+    reported.clear();
 }
 
 // ──────────────────────────────────────────────
@@ -170,8 +217,10 @@ async function scan(from: bigint, to: bigint): Promise<void> {
 // ──────────────────────────────────────────────
 
 async function main() {
+    if (!WEBHOOK) throw new Error("DISCORD_WEBHOOK_URL is not set");
     const head = await client.getBlockNumber();
     let last = loadState() ?? (process.env.WATCH_FROM_BLOCK ? BigInt(process.env.WATCH_FROM_BLOCK) - 1n : head - CONFIRMATIONS);
+    saveState(last); // a first start that cannot reach Discord yet begins here again
     await discord(
         `Normies watcher started: ${Object.keys(CONTRACTS).length} contracts and ${Object.keys(SAFES).length} Safes, resuming after block ${last}.`,
     );
@@ -194,11 +243,15 @@ async function main() {
             console.error(err);
             failingSince ??= Date.now();
             if (!downAlerted && Date.now() - failingSince > DOWN_ALERT_MS) {
-                downAlerted = true;
-                await discord(
-                    `${MENTION ? `${MENTION} ` : ""}**Normies watcher is blind**: it has failed for 10 minutes (stuck after block ${last}). ` +
-                        `Last error: ${String((err as Error)?.message ?? err).slice(0, 300)}`,
-                );
+                try {
+                    await discord(
+                        `${MENTION ? `${MENTION} ` : ""}**Normies watcher is blind**: it has failed for 10 minutes (stuck after block ${last}). ` +
+                            `Last error: ${redactKeys(String((err as Error)?.message ?? err)).slice(0, 300)}`,
+                    );
+                    downAlerted = true;
+                } catch (discordErr) {
+                    console.error(discordErr); // said again after the next failed poll
+                }
             }
         }
         await new Promise((r) => setTimeout(r, POLL_MS));

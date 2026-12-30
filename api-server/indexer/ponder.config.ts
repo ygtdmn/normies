@@ -7,6 +7,11 @@ function requiredEnv(name: string): string {
   return value;
 }
 
+// An optional start block that is present but empty, as in the example file, counts as unset.
+for (const [name, value] of Object.entries(process.env)) {
+  if (/^PONDER_\w+_START_BLOCK$/.test(name) && !value?.trim()) delete process.env[name];
+}
+
 const chainId = Number(requiredEnv("PONDER_CHAIN_ID"));
 const chainName =
   chainId === 1 ? "mainnet" : chainId === 11_155_111 ? "sepolia" : "anvil";
