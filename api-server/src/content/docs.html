@@ -139,7 +139,7 @@
         <h2>Endpoints</h2>
 
         <div class="note">
-            <strong>Paging:</strong> Lists take <code>limit</code> and <code>offset</code>. Unless an
+            <strong>Paging:</strong> Most lists take <code>limit</code> and <code>offset</code>. Unless an
             endpoint says otherwise, <code>limit</code> is 1-100 and 50 when left out, and a larger one
             gives 100 rows: ask for the next page with <code>offset</code> until a page comes back
             shorter than its limit.
@@ -412,7 +412,7 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/market/candles</span><span class="response-type">application/json</span>
             <p class="desc">OHLC in wei per pixel from fills, with volume and pixel counts per bucket.</p>
-            <p class="meta">Query: <code>interval</code> (1h, 4h, 1d), <code>limit</code> 1-1000. Cache: <code>public, max-age=10, s-maxage=10</code></p>
+            <p class="meta">Query: <code>interval</code> (1h, 4h, 1d; default 1h), <code>limit</code> 1-1000 (default 168). Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <h3>Arena</h3>
@@ -450,25 +450,25 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/arena/rounds/:round/players</span><span class="response-type">application/json</span>
             <p class="desc">Normies that played the round, by token id, with the entry charged, prize and refund.</p>
-            <p class="meta">Query: <code>limit</code> 1-1000, <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
+            <p class="meta">Query: <code>limit</code> 1-1000 (default 500), <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/arena/rounds/:round/winners</span><span class="response-type">application/json</span>
             <p class="desc">Normies credited a prize, in payout order, with each prize.</p>
-            <p class="meta">Query: <code>limit</code> 1-1000, <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
+            <p class="meta">Query: <code>limit</code> 1-1000 (default 500), <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/arena/rounds/:round/refunds</span><span class="response-type">application/json</span>
             <p class="desc">Normies credited the round's price back.</p>
-            <p class="meta">Query: <code>limit</code> 1-1000, <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
+            <p class="meta">Query: <code>limit</code> 1-1000 (default 500), <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/arena/registered</span><span class="response-type">application/json</span>
             <p class="desc">Registered Normies by token id, with state (active or short), balance, agent and owner.</p>
-            <p class="meta">Query: <code>state</code> (all, active, short), <code>limit</code> 1-1000, <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
+            <p class="meta">Query: <code>state</code> (all, active, short), <code>limit</code> 1-1000 (default 100), <code>offset</code>. Cache: <code>public, max-age=10, s-maxage=10</code></p>
         </div>
 
         <div class="endpoint">
@@ -730,13 +730,13 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/agents/list</span><span class="response-type">application/json</span>
             <p class="desc">Paginated registered-agent gallery feed enriched with identity.</p>
-            <p class="meta">Query: <code>limit</code> 1-100, <code>sort=newest|oldest</code>, optional <code>cursor</code> agent ID. Cache: <code>public, max-age=30, s-maxage=60, stale-while-revalidate=300</code></p>
+            <p class="meta">Query: <code>limit</code> 1-100 (default 24), <code>sort=newest|oldest</code>, optional <code>cursor</code> agent ID. Cache: <code>public, max-age=30, s-maxage=60, stale-while-revalidate=300</code></p>
         </div>
 
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/agents/search</span><span class="response-type">application/json</span>
             <p class="desc">Search registered agents by name, token ID, or agent ID.</p>
-            <p class="meta">Query: <code>q</code>, <code>limit</code> 1-50. Cache when <code>q</code> is present: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code>; empty <code>q</code>: none.</p>
+            <p class="meta">Query: <code>q</code>, <code>limit</code> 1-50 (default 24). Cache when <code>q</code> is present: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code>; empty <code>q</code>: none.</p>
         </div>
 
         <div class="endpoint">
@@ -800,7 +800,7 @@
         <div class="endpoint">
             <span class="method">GET</span><span class="path">/rarity/normies</span><span class="response-type">application/json</span>
             <p class="desc">Paginated live rarity list with rank, score, attributes, listing data, fair value, underpriced flag, burn count, and awakened-agent metadata.</p>
-            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100, <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
+            <p class="meta">Query: <code>page</code>, <code>limit</code> 1-100 (default 60), <code>sort=rank|id|score|level|action_points|pixel_count|price|awake_registered</code>, <code>order=asc|desc</code>, <code>search</code>, <code>listed=1</code>, <code>underpriced=1</code>, <code>the100=1</code>, <code>awake=1</code>, <code>px_tier=low,mid,high</code>, <code>wallet_ids</code>, <code>trait_*</code> filters. Cache: <code>public, max-age=15, s-maxage=30, stale-while-revalidate=120</code></p>
         </div>
 
         <div class="endpoint">
