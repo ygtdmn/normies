@@ -124,7 +124,7 @@ stops, Discord shows one of:
 | --- | --- | --- |
 | **Revenue share job finished. Check below whether it posted an epoch.** | Exit code 0. Normally the lines end with `epoch <id> posted in block … and read back` and `claims open at …`. Otherwise there was nothing to post: the pool held nothing unreserved, the epoch would be shorter than 7,000 blocks, or the previous epoch is not open yet. The lines say which. | If it posted: check it within 24 hours (below). |
 | **Revenue share: your action is needed on the server.** | Exit code 2. Only in approval mode (an epoch is built, verified, public and waiting; the lines show the approve and reject commands) or when the job key lost POSTER and a Safe proposal was written. | Approve it (below), or see the POSTER row under "When the job fails". |
-| **Revenue share job FAILED (exit code N). Nothing was posted after the failing step.** | A check failed or an RPC call broke. | See "When the job fails". |
+| **Revenue share job FAILED (exit code N). Nothing was posted after the failing step.** | A check failed or an RPC call broke. `systemd: <result>` instead of an exit code means the job did not get to run or to end by itself (`resources`: its settings file is missing). | See "When the job fails". |
 
 The watcher pages `EpochPosted` within minutes of the post: expected, it was the job.
 
@@ -198,6 +198,7 @@ normies-revshare.service`. If the server was down on the 1st, the timer runs the
 | `another revshare command is working in …` | A run, `build`, `approve` or `reject` has not finished. | Wait for it (`sudo normies logs revshare -f`), then run again. |
 | `verify`: `DIFFERENT RULES` | The file was scored with other rules than `config.ts` has. | Update the checkout first. If it is up to date, the epoch is wrong: cancel it before claims open. |
 | `epoch N cannot be posted: the pool is paused` | Posting is paused. | Unpause (Operations Safe) only if the pause was not for an incident. |
+| `… the pool's claim window is N seconds, outside 30 to 730 days` | `setClaimWindow` was given a wrong value. An epoch keeps the window it was posted with. | Operations Safe: `setClaimWindow(31536000)` (365 days), then run again. |
 | `… has not opened for claims yet` | The previous epoch is still in its 24 hours. | Run after it opens. |
 | `… is not the pool's next id` / `… starts at block … but the last posted epoch ended at …` | Something was posted or cancelled since the build. | Find out what (Discord, Etherscan). If it was not you, see "A post nobody expected". |
 | `… but the pool has only N wei unreserved now` | ETH left the pool since the build (`withdrawUnallocated`?). | Find out why, then run again. |
@@ -243,7 +244,8 @@ the whole defence.
 1. **Operations Safe, at once:** one batch with `pool.cancelEpoch(<id>)` and `pool.setPaused(true)`. In the admin
    panel ([normies.art/lab/admin#operations](https://normies.art/lab/admin#operations)) add both to the Safe batch
    and load the file in the Safe app's Transaction Builder; three signers must sign within the 24 hours. Pausing
-   stops posting; open epochs keep paying.
+   stops posting; open epochs keep paying. With more than one epoch to cancel, cancel the highest id first and go
+   down: only the latest epoch gives its block range back.
 2. **Admin Safe:** `pool.revokeRoles(<old key>, 4)`.
 3. **New key:** a fresh gas-only EOA. Put its private key in the vault's `revshare.env` (normies-infra), fund it,
    and apply `ansible-playbook site.yml --tags api`. Then the Admin Safe grants it POSTER: `pool.grantRoles(<new
@@ -257,7 +259,8 @@ At least three Operations signers must be able to sign within a day, weekends in
 ### A wrong epoch, before claims open
 
 The Operations Safe sends `pool.cancelEpoch(<id>)` (admin panel, Operations or Revenue section, through the Safe
-batch). The reservation returns to the pool; if it was the latest epoch, its range opens again. Fix the cause, then
+batch). The reservation returns to the pool; if it was the latest epoch, its range opens again. Several are cancelled
+from the highest id down, so that every range opens again. Fix the cause, then
 run the job: it posts the range again under a new id.
 
 ### After claims opened
@@ -288,11 +291,11 @@ commit that matches. `build` does not write a posted epoch's file unless it come
 | Approval mode on or off | `REVSHARE_REQUIRE_APPROVAL=true` (wait for `approve`) or `false` (posts by itself, today) in the vault's `revshare.env`, apply `--tags api`. | Not while a run is going: the playbook refuses. The watcher pages every `EpochPosted` either way. |
 | Discord pings | `DISCORD_MENTION` in `revshare-alert.env` (the job's alerts) and `watcher.env` (on-chain alerts), apply `--tags api`. | `<@your user id>`. Optional: not set today, since the alert channels notify on all messages. |
 | RPC keys | `scripts/rotate-alchemy-key` in normies-infra swaps the Alchemy key everywhere; `RPC_URL_VERIFY` is edited in the vault. | The verifier must stay an independent provider. |
-| Claim window | Operations Safe, `setClaimWindow(<seconds>)`. | At least 30 days; future epochs only. |
+| Claim window | Operations Safe, `setClaimWindow(<seconds>)`. | At least 30 days; future epochs only. The job posts only while it is between 30 days and 2 years. The watcher pages it. |
 | Holders' share of royalties | Admin Safe, `splitter.setPoolBps(<bps>)`. | `release()` first, so past royalties are split at the old rate. |
 | The team's royalty wallet | Admin Safe, `splitter.setTeam(<wallet>)`. To split the team's half, deploy `NormiesTeamSplitter` (`script/DeployTeamSplitter.s.sol`) and use its address. | `release()` first, so past royalties go to the old wallet. Holders' half and epochs are unaffected; the watcher pages `TeamSet`. Anyone calls `release()` on the team splitter to pay its payees. |
 | Taking out ETH no epoch owes | Admin Safe, `pool.withdrawUnallocated(<to>, <wei>)`. | Not in the days before the 1st: the epoch is built from what is unreserved. |
-| Royalties in another token | `splitter.releaseToken(<token>)` sends it all to the team. | The team converts the holders' share (`poolBps`) to ETH and sends it to the pool address. |
+| Royalties in another token | `splitter.releaseToken(<token>)` sends it all to the team. | The team converts the holders' share (`poolBps`) to ETH and sends it to the pool address. The `TokenReleased` event has the amount. While `team` is a `NormiesTeamSplitter`, its `releaseToken(<token>)` splits everything it received between its two payees, so each payee sends on the holders' share of their part. It pays both in one transaction: if one of them cannot receive that token, neither is paid. |
 
 ### Sweeping
 
@@ -305,7 +308,7 @@ to the pool and flows into later epochs. Until someone sweeps, claims still work
 - **The job's own alerts** (`revshare-alert.env`): every monthly run ends in a message, and in approval mode the
   reminder pages while an epoch waits. Exit code 2 is "action needed", anything else non-zero is a failure.
 - **The on-chain watcher**: `EpochPosted`, `EpochCancelled`, `Withdrawn`, `RolesUpdated`, `PoolBpsSet`,
-  `TeamSet` and ownership changes are urgent; `PausedSet` and `ClaimWindowSet` are notices. Every Admin Safe
+  `TeamSet`, `ClaimWindowSet` and ownership changes are urgent; `PausedSet` is a notice. Every Admin Safe
   transaction is urgent, every Operations Safe transaction a notice.
 - **server-watch** alerts when the revenue share timers stop.
 - **The status page and the API**: `api.normies.art/revshare/status` shows the pool's balance, what is reserved,

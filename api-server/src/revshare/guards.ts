@@ -71,7 +71,13 @@ export interface PoolState {
     unallocated: bigint;
     paused: boolean;
     unopened: UnopenedEpoch | null;
+    /** Seconds from the opening until the epoch can be swept. Fixed for good when it is posted. */
+    claimWindow: bigint;
 }
+
+const DAY = 86_400n;
+/** The pool itself has no upper limit, and an epoch that can never be swept keeps its unclaimed ETH for good. */
+const CLAIM_WINDOW_DAYS = { min: 30n, max: 730n };
 
 /**
  * Reasons not to post `epoch` against the pool as it is now. The pool itself rejects a gap in block ranges or an
@@ -87,6 +93,12 @@ export function prePostProblems(epoch: EpochFile, pool: PoolState): string[] {
         out.push(
             `epoch ${pool.unopened.id} has not opened for claims yet (opens ${new Date(Number(pool.unopened.claimableAt) * 1000).toISOString()}); ` +
                 "post after that, so there is never more than one epoch a cancel could still reach",
+        );
+    }
+    if (pool.claimWindow < CLAIM_WINDOW_DAYS.min * DAY || pool.claimWindow > CLAIM_WINDOW_DAYS.max * DAY) {
+        out.push(
+            `the pool's claim window is ${pool.claimWindow} seconds, outside ${CLAIM_WINDOW_DAYS.min} to ${CLAIM_WINDOW_DAYS.max} days; ` +
+                "an epoch keeps the window it was posted with, so correct it with setClaimWindow first",
         );
     }
     if (BigInt(epoch.epochId) !== pool.nextEpochId) {
