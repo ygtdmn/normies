@@ -55,7 +55,7 @@ Server-side cache defaults:
 - `ZOMBIE_STATUS_CACHE_TTL_MS`: 10000 ms / 10 s. Zombie status response cache.
 - `MARKET_CACHE_TTL_MS`: 10000 ms / 10 s. Public cache header for Pixel Market listings, balances and sinks.
 - `LEGENDARY_CANVAS_CACHE_TTL_MS`: 60000 ms / 60 s. Legendary Canvas token info cache.
-- `RARITY_CACHE_TTL_MS`: 60000 ms / 60 s. Live and historical rarity collection snapshots; historical cache keeps up to 32 block snapshots.
+- `RARITY_CACHE_TTL_MS`: 60000 ms / 60 s. Live and historical rarity collection snapshots. The last 8 past blocks asked for are kept, for an hour when they are more than 7200 blocks old.
 - `RARITY_LISTINGS_REFRESH_MS`: 60000 ms / 60 s. OpenSea listing poll interval for rarity listings.
 - `transformHistoryCache`: 30000 ms / 30 s. Per-token transform history.
 - Immutable token image data, raw traits, and decoded traits are cached in-process with no TTL.
@@ -577,7 +577,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
 
 Rarity endpoints power the rarity pages of `normies.art`. They are backed by a bulk Ponder snapshot and short API-server caches.
 Historical routes recompute ownership, burn counts, traits, and ranks at an Ethereum block number from indexed event state.
-Historical routes omit OpenSea listings and floor price because those are current external marketplace state.
+Historical routes omit OpenSea listings and floor price because those are current external marketplace state. A block that is not on the chain yet is a 400. Past blocks are read one at a time; when too many are waiting the answer is a 503 with `Retry-After`.
 
 - `GET /rarity/docs`
   - Small JSON list of rarity endpoints.

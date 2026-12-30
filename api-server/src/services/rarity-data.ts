@@ -1,4 +1,6 @@
+import { LRUCache } from "lru-cache";
 import { hexToBytes } from "viem";
+import { publicClient } from "./chain.js";
 import { countPixels, decodeTraits } from "../lib/traits.js";
 import { generatePersona } from "../lib/persona.js";
 import { parseZombieAttributes } from "./zombie-data.js";
@@ -13,7 +15,15 @@ import { getListingSnapshot, getListingsStatus, type RarityListing } from "./rar
 import { NORMIES_ADDRESS, RARITY_CACHE_TTL_MS } from "../config.js";
 
 const TOTAL_SUPPLY = 10_000;
-const HISTORICAL_RARITY_CACHE_MAX = 32;
+/** Each one is a whole collection in memory. */
+const HISTORICAL_RARITY_CACHE_MAX = 8;
+/** Below the chain's head by this many blocks (about a day), a collection does not change any more. */
+const SETTLED_BLOCKS = 7_200n;
+const SETTLED_CACHE_TTL_MS = 60 * 60_000;
+/** A caller's node may be a little ahead of ours. */
+const HEAD_MARGIN_BLOCKS = 25n;
+/** Past collections that may wait to be built; one is built at a time. */
+const HISTORICAL_QUEUE_MAX = 10;
 /** An expired collection is still served while the next one builds, up to this age. Kept short: Vercel may pause that
  *  build once the request that started it is answered. */
 const COLLECTION_MAX_STALE_MS = 2 * 60_000;
@@ -101,7 +111,15 @@ export interface CollectionSnapshot {
 
 let collectionCache: CollectionSnapshot | null = null;
 let collectionBuild: Promise<CollectionSnapshot> | null = null;
-const historicalCollectionCache = new Map<string, { value: CollectionSnapshot; expiresAt: number }>();
+const historicalCollectionCache = new LRUCache<string, CollectionSnapshot>({
+    max: HISTORICAL_RARITY_CACHE_MAX,
+    ttl: RARITY_CACHE_TTL_MS,
+});
+/** Builds that wait or run, by block. */
+const historicalBuilds = new Map<string, Promise<CollectionSnapshot>>();
+let lastHistoricalBuild: Promise<unknown> = Promise.resolve();
+/** The highest block the chain is known to have reached. */
+let knownHead = 0n;
 
 function collectionAge(): number {
     return collectionCache ? Date.now() - collectionCache.updatedAt : Infinity;
@@ -127,22 +145,48 @@ export async function getRarityCollection(): Promise<CollectionSnapshot> {
     return collectionCache;
 }
 
-export async function getHistoricalRarityCollection(blockNumber: bigint, force = false): Promise<CollectionSnapshot> {
+/** Why the collection at this block cannot be asked for right now, or null. */
+export async function historicalBlockError(
+    blockNumber: bigint,
+): Promise<{ error: string; status: 400 | 503 } | null> {
+    if (blockNumber > knownHead) {
+        try {
+            const head = await publicClient.getBlockNumber();
+            if (head > knownHead) knownHead = head;
+        } catch (err) {
+            // The indexer can still answer without the node.
+            console.error("[ERROR] chain head:", err);
+            return null;
+        }
+        if (blockNumber > knownHead + HEAD_MARGIN_BLOCKS) return { error: "blockNumber is not on the chain yet", status: 400 };
+    }
+    const key = blockNumber.toString();
+    if (historicalCollectionCache.has(key) || historicalBuilds.has(key)) return null;
+    if (historicalBuilds.size < HISTORICAL_QUEUE_MAX) return null;
+    return { error: "Too many past blocks are being read right now. Try again in a moment.", status: 503 };
+}
+
+/** Builds one past collection at a time; everyone who asks for the same block gets the same build. */
+export async function getHistoricalRarityCollection(blockNumber: bigint): Promise<CollectionSnapshot> {
     const key = blockNumber.toString();
     const cached = historicalCollectionCache.get(key);
-    if (!force && cached && cached.expiresAt > Date.now()) {
-        return cached.value;
-    }
+    if (cached) return cached;
 
-    const snapshot = await getRaritySnapshot(NORMIES_ADDRESS, key);
-    const value = buildCollectionFromSnapshot(snapshot);
-    historicalCollectionCache.set(key, { value, expiresAt: Date.now() + RARITY_CACHE_TTL_MS });
-    while (historicalCollectionCache.size > HISTORICAL_RARITY_CACHE_MAX) {
-        const oldestKey = historicalCollectionCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        historicalCollectionCache.delete(oldestKey);
+    let build = historicalBuilds.get(key);
+    if (!build) {
+        build = lastHistoricalBuild
+            .then(() => getRaritySnapshot(NORMIES_ADDRESS, key))
+            .then((snapshot) => {
+                const value = buildCollectionFromSnapshot(snapshot);
+                const settled = blockNumber + SETTLED_BLOCKS <= knownHead;
+                historicalCollectionCache.set(key, value, { ttl: settled ? SETTLED_CACHE_TTL_MS : RARITY_CACHE_TTL_MS });
+                return value;
+            })
+            .finally(() => historicalBuilds.delete(key));
+        historicalBuilds.set(key, build);
+        lastHistoricalBuild = build.catch(() => {});
     }
-    return value;
+    return build;
 }
 
 function buildCollectionFromSnapshot(snapshot: RaritySnapshotData): CollectionSnapshot {
