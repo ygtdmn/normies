@@ -6,7 +6,7 @@ import { getTransformData, getCanvasInfo } from "../services/canvas-data.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { decodeTraits, countPixels } from "../lib/traits.js";
 import { renderSvg } from "../lib/svg.js";
-import { svgToPng } from "../lib/png.js";
+import { renderPng } from "../lib/png.js";
 import { buildMetadata, buildMetadataFromAttributes } from "../lib/metadata.js";
 import { computePixelDiff } from "../lib/diff.js";
 import { getTokenOwner } from "../services/ponder-data.js";
@@ -180,8 +180,7 @@ normie.get("/:id/image.png", async (c) => {
     if ("error" in result) return c.json({ error: result.error }, 400);
 
     const imageData = await getActiveImageData(result.tokenId);
-    const svg = renderSvg(imageData);
-    const png = svgToPng(svg);
+    const png = renderPng(imageData);
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
@@ -257,8 +256,7 @@ normie.get("/:id/original/image.png", async (c) => {
     if ("error" in result) return c.json({ error: result.error }, 400);
 
     const imageData = await getImageData(result.tokenId);
-    const svg = renderSvg(imageData);
-    const png = svgToPng(svg);
+    const png = renderPng(imageData);
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
@@ -303,8 +301,7 @@ normie.get("/:id/zombie/image.png", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
 
-    const svg = renderSvg(await getZombieBitmap(result.tokenId));
-    const png = svgToPng(svg);
+    const png = renderPng(await getZombieBitmap(result.tokenId));
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
