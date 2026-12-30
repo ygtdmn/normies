@@ -7,7 +7,7 @@
         "dev": "tsx watch src/index.ts",
         "build": "tsc && cp -r src/content dist/content",
         "start": "node dist/index.js",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
         "test": "vitest run",
         "revshare": "tsx src/revshare/cli.ts",
         "cutover:delegations": "tsx src/cutover/migrate-delegations.ts"
