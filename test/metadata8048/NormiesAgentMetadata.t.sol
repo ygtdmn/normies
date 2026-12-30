@@ -58,10 +58,12 @@ contract NormiesAgentMetadataTest is Test {
 
     // ── endpoints ────────────────────────────────────────────────────
 
-    function test_endpointsMatchTheErc8004Services() public view {
-        assertEq(string(metadata.metadata(0, "endpoint[web]")), "https://api.normies.art/agents/info/0");
+    function test_endpointsAreRoutesThatAnswerForEveryNormie() public view {
+        assertEq(string(metadata.metadata(0, "endpoint[web]")), "https://api.normies.art/agents/persona-preview/0");
         assertEq(string(metadata.metadata(42, "endpoint[a2a]")), "https://api.normies.art/agents/agent-card/42");
-        assertEq(string(metadata.metadata(9999, "endpoint[web]")), "https://api.normies.art/agents/info/9999");
+        assertEq(
+            string(metadata.metadata(9999, "endpoint[web]")), "https://api.normies.art/agents/persona-preview/9999"
+        );
     }
 
     function test_unknownAndMiscasedKeysAreUnset() public view {

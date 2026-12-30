@@ -547,7 +547,7 @@ Half of Pixel Market fees and half of collection royalties go to `NormiesRevenue
   - Cache: `public, max-age=30, s-maxage=60, stale-while-revalidate=300`
 
 - `GET /agents/agent-card/{tokenId}`
-  - A2A v0.3.0 Agent Card JSON linked from ERC-8004 metadata.
+  - A2A v0.3.0 Agent Card JSON for any token, linked from ERC-8004 and ERC-8048 metadata.
   - Cache: `public, max-age=60, s-maxage=120, stale-while-revalidate=300`
 
 - `GET /agents/image/{tokenId}`
