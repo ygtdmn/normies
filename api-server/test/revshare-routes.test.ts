@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -177,16 +177,17 @@ describe("epoch files", () => {
         const path = join(DIR, "epochs", "23.json");
         expect(await loadEpochFile("23")).toBeNull();
         writeFileSync(path, JSON.stringify(file("23")));
+        // A whole second, so that the next file can get exactly the same time.
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
         const first = await loadEpochFile("23");
         expect(first).toEqual(file("23"));
         expect(await loadEpochFile("23")).toBe(first);
 
         // The job puts a new file in the old one's place, here of the same size and time.
-        const { atime, mtime } = statSync(path);
         const other = `0x${"22".repeat(32)}`;
         writeFileSync(`${path}.tmp`, JSON.stringify(file("23", other)));
         renameSync(`${path}.tmp`, path);
-        utimesSync(path, atime, mtime);
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
         expect((await loadEpochFile("23"))?.root).toBe(other);
 
         // Half a file is not one; the whole one is found as soon as it is there.
