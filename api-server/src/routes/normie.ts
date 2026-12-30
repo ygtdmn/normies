@@ -17,6 +17,7 @@ import {
     getZombieBitmap,
     getZombieConversionsForToken,
     getZombieInfo,
+    warmActiveImageData,
 } from "../services/zombie-data.js";
 import { getLegendaryCanvasInfo } from "../services/legendary-canvas-data.js";
 
@@ -154,15 +155,20 @@ normie.get("/images", async (c) => {
     if (ids.length === 0) return c.json({ error: "Provide ids, e.g. ?ids=1,2,3" }, 400);
     if (ids.length > MAX_BATCH_IMAGES) return c.json({ error: `Too many ids (max ${MAX_BATCH_IMAGES})` }, 400);
 
-    const images: Record<string, string> = {};
-    await Promise.all(ids.map(async (id) => {
+    const tokenIds = new Set<number>();
+    for (const id of ids) {
         const result = parseTokenId(id);
-        if ("error" in result) return;
+        if ("tokenId" in result) tokenIds.add(result.tokenId);
+    }
+
+    await warmActiveImageData([...tokenIds]);
+    const images: Record<string, string> = {};
+    await Promise.all([...tokenIds].map(async (tokenId) => {
         try {
-            images[result.tokenId] = renderSvg(await getActiveImageData(result.tokenId));
+            images[tokenId] = renderSvg(await getActiveImageData(tokenId));
         } catch (err) {
             if (isPonderUnavailable(err)) throw err;
-            if (!isPonderNotFound(err)) console.error(`[ERROR] image of #${result.tokenId}:`, err);
+            if (!isPonderNotFound(err)) console.error(`[ERROR] image of #${tokenId}:`, err);
         }
     }));
 

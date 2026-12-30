@@ -36,6 +36,10 @@ export async function ponderFetch<T>(path: string): Promise<T> {
         const body = await res.text().catch(() => "");
         throw new Error(`Ponder API ${res.status}: ${body}`);
     }
+    return readJson<T>(res);
+}
+
+async function readJson<T>(res: Response): Promise<T> {
     try {
         return (await res.json()) as T;
     } catch (err) {
@@ -62,7 +66,7 @@ export async function ponderPost<T>(path: string, body: unknown): Promise<T> {
         const text = await res.text().catch(() => "");
         throw new Error(`Ponder API ${res.status}: ${text}`);
     }
-    return res.json() as Promise<T>;
+    return readJson<T>(res);
 }
 
 async function ponderPut<T>(path: string, body: unknown): Promise<T> {
