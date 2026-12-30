@@ -21,7 +21,8 @@ import { Lifebuoy } from "solady/utils/Lifebuoy.sol";
  * @dev V6 with "Customized" judged by the art itself instead of by whether an overlay is stored. A token is
  *      customized when its canvas is no longer 40x40 or its rendered image differs from its base art (the original,
  *      or the zombie art for zombies) in any pixel. An overlay that flips nothing, or one that paints the base art
- *      back exactly, reads "No". Action points play no part. Same read surface as V6, so it implements that interface.
+ *      back exactly, reads "No". Action points play no part. Legendary Canvas artist names are escaped for JSON, since
+ *      the registry takes any text. Same read surface as V6, so it implements that interface.
  */
 contract NormiesRendererV7 is INormiesRendererV6, Ownable, Lifebuoy {
     using LibString for uint256;
@@ -176,7 +177,7 @@ contract NormiesRendererV7 is INormiesRendererV6, Ownable, Lifebuoy {
     ) internal view returns (string memory) {
         if (address(legendaryCanvasContract) == address(0)) return attributesCore;
         if (!legendaryCanvasContract.hasLegendaryCanvas(tokenId)) return attributesCore;
-        string memory artistName = legendaryCanvasContract.legendaryCanvasArtist(tokenId);
+        string memory artistName = LibString.escapeJSON(legendaryCanvasContract.legendaryCanvasArtist(tokenId));
         return string(abi.encodePacked(attributesCore, ",", _traitJson("Legendary Canvas", artistName)));
     }
 
