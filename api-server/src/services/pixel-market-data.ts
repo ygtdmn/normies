@@ -13,13 +13,15 @@ export interface PixelBalanceData {
 
 export interface PixelHolderRow {
     address: string;
-    /** wallet + listed + attached: every #PIXEL the wallet controls. */
+    /** wallet + listed + attached + arena: every #PIXEL the wallet controls. */
     balance: string;
     wallet: string;
     /** In the wallet's open market listings. */
     listed: string;
     /** On the Normies the wallet owns. */
     attached: string;
+    /** In the Arena, on the Normies the wallet owns. */
+    arena: string;
     updatedBlock: string;
 }
 
@@ -171,6 +173,7 @@ export interface PixelHolderTotals {
     wallet: string;
     listed: string;
     attached: string;
+    arena: string;
     normiesWithPixels: number;
 }
 

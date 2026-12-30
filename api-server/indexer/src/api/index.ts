@@ -7,8 +7,10 @@ import pg from "pg";
 import pixelMarketApi from "./pixel-market.js";
 import revshareApi from "./revshare.js";
 import arenaApi from "./arena.js";
+import { batchLimit, mayWrite } from "./guards.js";
 
 const app = new Hono();
+app.use(batchLimit);
 // Pixel Market routes (/pixels/*, /market/*, /canvas/sinks, /burns/pending/legacy)
 app.route("/", pixelMarketApi);
 // Revenue share routes (/revshare/*)
@@ -91,7 +93,7 @@ function serializeBigints<T extends Record<string, unknown>>(row: T): Record<str
 function parseTokenIds(raw: unknown): bigint[] {
   if (!Array.isArray(raw)) return [];
   const ids = new Set<bigint>();
-  for (const value of raw.slice(0, 1000)) {
+  for (const value of raw) {
     try {
       ids.add(BigInt(String(value)));
     } catch {
@@ -141,6 +143,11 @@ function emptyLegendaryCanvasState(tokenId: bigint): Record<string, unknown> {
     timestamp: null,
     txHash: null,
   };
+}
+
+/** Wallet burns name no receiver (receiverTokenId is 0), so they count for no Normie. */
+function burnsIntoNormies<T extends { toWallet: boolean }>(commitments: T[]): T[] {
+  return commitments.filter((commitment) => !commitment.toWallet);
 }
 
 function buildBurnSummaries(
@@ -272,6 +279,7 @@ function buildHistoricalCanvasStates(
   }>,
   commitments: Array<{
     receiverTokenId: bigint;
+    contractVersion: number;
     revealed: boolean;
     totalActions: bigint | null;
     revealBlockNumber: bigint | null;
@@ -286,6 +294,8 @@ function buildHistoricalCanvasStates(
   const actionPoints = new Map<bigint, bigint>();
   const actionMeta = new Map<bigint, { blockNumber: bigint; timestamp: bigint; txHash: `0x${string}`; logIndex?: number }>();
   for (const row of commitments) {
+    // V2 rewards reach a Normie through the ledger below, and a wallet burn's never do.
+    if (row.contractVersion !== 1) continue;
     if (!row.revealed || row.revealBlockNumber === null || row.totalActions === null) continue;
     if (row.revealBlockNumber > blockNumber) continue;
     const current = actionPoints.get(row.receiverTokenId) ?? 0n;
@@ -307,7 +317,6 @@ function buildHistoricalCanvasStates(
 
   const latestTransforms = latestByToken(transforms);
   const states = new Map<string, Record<string, unknown>>();
-  const pixelCounts = new Map<string, number>();
   for (const row of tokenRows) {
     const transform = latestTransforms.get(row.tokenId);
     const live = transform && !transform.cleared ? transform : undefined;
@@ -323,15 +332,29 @@ function buildHistoricalCanvasStates(
       delegate: ZERO_ADDRESS,
       delegateSetBy: ZERO_ADDRESS,
       latestTransformBitmap: live?.transformBitmap ?? null,
-      gridSize: transform?.gridSize ?? 40,
+      gridSize: 40,
+      baseCleared: false,
       lockedPixels: live?.changeCount ?? 0,
       blockNumber: meta.blockNumber.toString(),
       timestamp: meta.timestamp.toString(),
       txHash: meta.txHash,
     });
-    if (transform) pixelCounts.set(row.tokenId.toString(), transform.newPixelCount);
   }
-  return { states, pixelCounts };
+  return states;
+}
+
+/** Grid size and blank base come from the canvas services a token bought, as they do in the live state. */
+function applyCanvasServices(
+  states: Map<string, Record<string, unknown>>,
+  services: Array<{ tokenId: bigint; kind: string; toSize: number | null }>,
+) {
+  for (const { tokenId, kind, toSize } of services) {
+    const state = states.get(tokenId.toString());
+    if (!state) continue;
+    // A canvas only ever grows.
+    if (kind === "enlarge") state.gridSize = Math.max(Number(state.gridSize), toSize ?? 0);
+    if (kind === "clearBase") state.baseCleared = true;
+  }
 }
 
 function buildHistoricalZombieStates(
@@ -731,7 +754,7 @@ app.get("/zombies/conversions", async (c) => {
   const rows = await db
     .select()
     .from(schema.zombieCommitment)
-    .orderBy(desc(schema.zombieCommitment.blockNumber))
+    .orderBy(desc(schema.zombieCommitment.blockNumber), desc(schema.zombieCommitment.commitId))
     .limit(limit)
     .offset(offset);
 
@@ -746,7 +769,7 @@ app.get("/zombies/wallet/:address", async (c) => {
     .select()
     .from(schema.zombieCommitment)
     .where(eq(schema.zombieCommitment.qualifyingWallet, address))
-    .orderBy(desc(schema.zombieCommitment.blockNumber))
+    .orderBy(desc(schema.zombieCommitment.blockNumber), desc(schema.zombieCommitment.commitId))
     .limit(limit)
     .offset(offset);
 
@@ -804,7 +827,7 @@ app.get("/legendary-canvas", async (c) => {
     .select()
     .from(schema.legendaryCanvasTrait)
     .where(eq(schema.legendaryCanvasTrait.isLegendary, true))
-    .orderBy(desc(schema.legendaryCanvasTrait.blockNumber))
+    .orderBy(desc(schema.legendaryCanvasTrait.blockNumber), desc(schema.legendaryCanvasTrait.tokenId))
     .limit(limit)
     .offset(offset);
 
@@ -818,6 +841,7 @@ app.get("/rarity/legendary-config", async (c) => {
 // Saves the curation: `current` is the display order (only tokens legendary on chain are shown) and
 // `upcoming` the announced ones. Adding or removing a legendary is an Admin Safe transaction.
 app.put("/rarity/legendary-config", async (c) => {
+  if (!mayWrite(c)) return c.json({ error: "Unauthorized" }, 401);
   const body = (await c.req.json().catch(() => null)) as {
     current?: unknown;
     upcoming?: unknown;
@@ -837,13 +861,21 @@ app.put("/rarity/legendary-config", async (c) => {
 //  Burns: Commitments
 // ──────────────────────────────────────────────
 
+// Lists that page by offset end their sort on a unique key: rows of one block have no order of their own, and
+// without it a row can show up on two pages or on none.
+const NEWEST_BURNS = [
+  desc(schema.burnCommitment.blockNumber),
+  desc(schema.burnCommitment.contractVersion),
+  desc(schema.burnCommitment.commitId),
+];
+
 app.get("/burns", async (c) => {
   const { limit, offset } = parsePagination(c);
 
   const rows = await db
     .select()
     .from(schema.burnCommitment)
-    .orderBy(desc(schema.burnCommitment.blockNumber))
+    .orderBy(...NEWEST_BURNS)
     .limit(limit)
     .offset(offset);
 
@@ -892,7 +924,7 @@ app.get("/burns/address/:address", async (c) => {
     .select()
     .from(schema.burnCommitment)
     .where(eq(schema.burnCommitment.owner, address))
-    .orderBy(desc(schema.burnCommitment.blockNumber))
+    .orderBy(...NEWEST_BURNS)
     .limit(limit)
     .offset(offset);
 
@@ -908,7 +940,7 @@ app.get("/burns/receiver/:tokenId", async (c) => {
     .from(schema.burnCommitment)
     // Wallet burns store receiverTokenId 0, so they must not show up under token #0.
     .where(and(eq(schema.burnCommitment.receiverTokenId, tokenId), eq(schema.burnCommitment.toWallet, false)))
-    .orderBy(desc(schema.burnCommitment.blockNumber))
+    .orderBy(...NEWEST_BURNS)
     .limit(limit)
     .offset(offset);
 
@@ -925,7 +957,7 @@ app.get("/burned-tokens", async (c) => {
   const rows = await db
     .select()
     .from(schema.burnedToken)
-    .orderBy(desc(schema.burnedToken.blockNumber))
+    .orderBy(desc(schema.burnedToken.blockNumber), desc(schema.burnedToken.tokenId))
     .limit(limit)
     .offset(offset);
 
@@ -1092,7 +1124,9 @@ app.get("/transforms/:tokenId/latest", async (c) => {
 
 app.get("/transforms/:tokenId/:index", async (c) => {
   const tokenId = BigInt(c.req.param("tokenId"));
-  const index = Number(c.req.param("index"));
+  const version = c.req.param("index");
+  if (!/^\d{1,9}$/.test(version)) return c.json({ error: "version must be a whole number" }, 400);
+  const index = Number(version);
 
   const [row] = await db
     .select()
@@ -1288,7 +1322,7 @@ app.get("/rarity/snapshot", async (c) => {
     legendaryCanvasStates.set(row.tokenId.toString(), serializeBigints(row));
   }
 
-  const { directCounts, recursiveCounts } = buildBurnSummaries(commitmentRows, burnedRows);
+  const { directCounts, recursiveCounts } = buildBurnSummaries(burnsIntoNormies(commitmentRows), burnedRows);
 
   const byWallet = new Map<string, {
     wallet: string;
@@ -1452,7 +1486,7 @@ async function buildHistoricalRaritySnapshot(
         .where(lte(schema.agentBinding.blockNumber, blockNumber));
 
   const owners = buildHistoricalOwners(transferRows);
-  const { states: canvasStates, pixelCounts } = buildHistoricalCanvasStates(
+  const canvasStates = buildHistoricalCanvasStates(
     blockNumber,
     tokenRows,
     transformRows,
@@ -1461,7 +1495,12 @@ async function buildHistoricalRaritySnapshot(
   );
   const zombieStates = buildHistoricalZombieStates(blockNumber, zombieCommitmentRows, zombiePoolRows);
   const legendaryCanvasStates = buildHistoricalLegendaryCanvasStates(legendaryCanvasEventRows);
-  const { directCounts, recursiveCounts } = buildBurnSummaries(commitmentRows, burnedRows);
+  const services = await db
+    .select()
+    .from(schema.canvasSinkEvent)
+    .where(lte(schema.canvasSinkEvent.blockNumber, blockNumber));
+  applyCanvasServices(canvasStates, services);
+  const { directCounts, recursiveCounts } = buildBurnSummaries(burnsIntoNormies(commitmentRows), burnedRows);
 
   const burnedIds = new Set<bigint>();
   for (const row of burnedRows) burnedIds.add(row.tokenId);
@@ -1515,7 +1554,6 @@ async function buildHistoricalRaritySnapshot(
       canvas: canvasStates.get(tokenId) ?? null,
       zombie: zombieStates.get(tokenId) ?? null,
       legendaryCanvas: legendaryCanvasStates.get(tokenId) ?? null,
-      displayPixelCount: pixelCounts.get(tokenId) ?? null,
     };
   });
 
@@ -1572,7 +1610,6 @@ app.get("/agent-binding/:tokenContract/:tokenId", async (c) => {
 });
 
 // Batch lookup: POST { tokenContract, tokenIds[] } → { [tokenId]: binding }
-// Cap at 1000 ids per request.
 app.post("/agent-binding/batch", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     tokenContract?: string;
@@ -1583,7 +1620,7 @@ app.post("/agent-binding/batch", async (c) => {
   }
   const tokenContract = body.tokenContract.toLowerCase() as `0x${string}`;
   const ids = new Set<bigint>();
-  for (const raw of body.tokenIds.slice(0, 1000)) {
+  for (const raw of body.tokenIds) {
     try {
       ids.add(BigInt(raw));
     } catch {

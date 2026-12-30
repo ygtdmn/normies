@@ -12,7 +12,6 @@ import { ownKey, queryInt } from "./query.js";
 
 const app = new Hono();
 const GLOBAL_ID = "global";
-const ZERO = "0x0000000000000000000000000000000000000000";
 const DEAD = "0x000000000000000000000000000000000000dead";
 const ID_BOUND = 10_000n;
 
@@ -76,21 +75,33 @@ function serializeRound(r: RoundRow) {
   };
 }
 
-/** The holder a burned Normie reports: the zero address, or the dead address the Arena also counts as burned. */
-function isBurnedOwner(owner: string | null | undefined): boolean {
-  if (!owner) return false;
-  const o = owner.toLowerCase();
-  return o === ZERO || o === DEAD;
+/** Which of these are gone, as the Arena counts it: burned, or parked at the dead address. */
+async function burnedOf(tokenIds: bigint[], owners: Map<string, string>): Promise<Set<string>> {
+  const burned = new Set<string>();
+  // A burned Normie has no owner row any more.
+  const unowned: bigint[] = [];
+  for (const tokenId of tokenIds) {
+    const owner = owners.get(tokenId.toString());
+    if (!owner) unowned.push(tokenId);
+    else if (owner.toLowerCase() === DEAD) burned.add(tokenId.toString());
+  }
+  if (unowned.length === 0) return burned;
+  const rows = await db
+    .select({ tokenId: schema.burnedToken.tokenId })
+    .from(schema.burnedToken)
+    .where(inArray(schema.burnedToken.tokenId, unowned));
+  for (const row of rows) burned.add(row.tokenId.toString());
+  return burned;
 }
 
-function serializeNormie(n: NormieRow, owner: string | null) {
+function serializeNormie(n: NormieRow, owner: string | null, burned: boolean) {
   return {
     ...serializeBigints(n),
     state: stateName(n.state),
     stateCode: n.state,
     registered: n.state === STATE_ACTIVE || n.state === STATE_SHORT,
     owner,
-    burned: isBurnedOwner(owner),
+    burned,
   };
 }
 
@@ -344,7 +355,9 @@ app.get("/arena/registered", async (c) => {
     getStats(),
   ]);
   const page = rows.slice(0, limit);
-  const owners = await ownersOf(page.map((n) => n.tokenId));
+  const ids = page.map((n) => n.tokenId);
+  const owners = await ownersOf(ids);
+  const burned = await burnedOf(ids, owners);
   const active = stats?.activeCount ?? 0;
   const short = stats?.shortCount ?? 0;
 
@@ -362,7 +375,7 @@ app.get("/arena/registered", async (c) => {
         roundsPlayed: n.roundsPlayed,
         lastRound: n.lastRound,
         owner,
-        burned: isBurnedOwner(owner),
+        burned: burned.has(n.tokenId.toString()),
       };
     }),
     hasMore: rows.length > limit,
@@ -383,6 +396,7 @@ app.get("/arena/normie/:id", async (c) => {
     getStats(),
   ]);
   const owner = owners.get(tokenId.toString()) ?? null;
+  const burned = (await burnedOf([tokenId], owners)).has(tokenId.toString());
   // Whether it plays (or played) the current round, as the storage's isPlayer answers.
   const currentRound = stats?.currentRound ?? 0;
   const [player] =
@@ -419,11 +433,11 @@ app.get("/arena/normie/:id", async (c) => {
       blockNumber: null,
       timestamp: null,
       owner,
-      burned: isBurnedOwner(owner),
+      burned,
       inCurrentRound,
     });
   }
-  return c.json({ ...serializeNormie(row, owner), inCurrentRound });
+  return c.json({ ...serializeNormie(row, owner, burned), inCurrentRound });
 });
 
 // The rounds a Normie played or was credited from, newest first.
@@ -490,7 +504,7 @@ app.get("/arena/holder/:address", async (c) => {
     registered: active + short,
     active,
     short,
-    normies: rows.map(({ normie }) => serializeNormie(normie, address)),
+    normies: rows.map(({ normie }) => serializeNormie(normie, address, address === DEAD)),
   });
 });
 
