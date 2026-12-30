@@ -1,4 +1,6 @@
-import { listingEventStream } from "../lib/listing-stream.js";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { MAX_STREAMS_PER_CLIENT, listingEventStream, streamsFull } from "../lib/listing-stream.js";
+import { clientAddress } from "../lib/rate-policy.js";
 import { Hono } from "hono";
 import { parseTokenId } from "../lib/validation.js";
 import { getRarityLegendaryConfig, putRarityLegendaryConfig } from "../services/ponder-data.js";
@@ -16,14 +18,17 @@ import {
     getRarityStats,
     getRarityTraits,
     getRecursiveBurnHolders,
+    hasTooManyTraitFilters,
     listHistoricalRarityNormies,
     listRarityNormies,
+    MAX_TRAIT_FILTERS,
     refreshRarityNormie,
 } from "../services/rarity-data.js";
 import { subscribeListingEvents } from "../services/rarity-listings.js";
 
 const TOTAL_SUPPLY = 10_000;
 const ADMIN_KEY = process.env.ADMIN_KEY || process.env.RARITY_ADMIN_KEY || "";
+const TOO_MANY_FILTERS = `Too many trait_ filters (max ${MAX_TRAIT_FILTERS})`;
 
 type LegendaryStore = {
     current: Array<{ id: number; artist: string }>;
@@ -56,13 +61,17 @@ rarity.get("/docs", (c) => c.json({
 }));
 
 rarity.get("/normies", async (c) => {
-    return c.json(await listRarityNormies(new URL(c.req.url).searchParams));
+    const params = new URL(c.req.url).searchParams;
+    if (hasTooManyTraitFilters(params)) return c.json({ error: TOO_MANY_FILTERS }, 400);
+    return c.json(await listRarityNormies(params));
 });
 
 rarity.get("/historical/:blockNumber/normies", async (c) => {
     const blockNumber = parseBlockNumber(c.req.param("blockNumber"));
     if ("error" in blockNumber) return c.json({ error: blockNumber.error }, 400);
-    return c.json(await listHistoricalRarityNormies(blockNumber.value, new URL(c.req.url).searchParams));
+    const params = new URL(c.req.url).searchParams;
+    if (hasTooManyTraitFilters(params)) return c.json({ error: TOO_MANY_FILTERS }, 400);
+    return c.json(await listHistoricalRarityNormies(blockNumber.value, params));
 });
 
 rarity.get("/normie/:id", async (c) => {
@@ -155,22 +164,29 @@ rarity.get("/historical/:blockNumber/recursive-burn-holders", async (c) => {
 });
 
 rarity.get("/listings/stream", (c) => {
-    return new Response(listingEventStream(c.req.raw.signal, subscribeListingEvents), {
-        status: 200,
-        headers: {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-store",
-            "X-Accel-Buffering": "no",
-            "Access-Control-Allow-Origin": "*",
-        },
-    });
+    const headers = {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+        "Access-Control-Allow-Origin": "*",
+    };
+    // Hono answers HEAD with this route and drops the body: do not open a stream nobody reads.
+    if (c.req.raw.method === "HEAD") return new Response(null, { status: 200, headers });
+
+    const client = clientAddress((name) => c.req.header(name));
+    const full = streamsFull(client);
+    if (full) c.header("Retry-After", "30");
+    if (full === "client") return c.json({ error: `Too many open streams (max ${MAX_STREAMS_PER_CLIENT})` }, 429);
+    if (full === "server") return c.json({ error: "No free stream right now. Try again later." }, 503);
+
+    return new Response(listingEventStream(c.req.raw.signal, subscribeListingEvents, client), { status: 200, headers });
 });
 
 rarity.get("/legendary", async (c) => c.json(await getRarityLegendaryConfig()));
 
 rarity.put("/admin/legendary", async (c) => {
     if (!ADMIN_KEY) return c.json({ error: "Admin disabled" }, 403);
-    if (c.req.header("x-admin-key") !== ADMIN_KEY) return c.json({ error: "Invalid admin key" }, 401);
+    if (!isAdminKey(c.req.header("x-admin-key"))) return c.json({ error: "Invalid admin key" }, 401);
 
     const body = await c.req.json().catch(() => null) as Partial<LegendaryStore> | null;
     if (!body || !Array.isArray(body.current) || !Array.isArray(body.upcoming)) {
@@ -183,6 +199,12 @@ rarity.put("/admin/legendary", async (c) => {
         updatedBy: "api-server",
     }));
 });
+
+/** Hashed first, so that both sides have the length timingSafeEqual needs. */
+function isAdminKey(given: string | undefined): boolean {
+    const hash = (value: string) => createHash("sha256").update(value).digest();
+    return given !== undefined && timingSafeEqual(hash(given), hash(ADMIN_KEY));
+}
 
 function parseBlockNumber(raw: string): { value: bigint } | { error: string } {
     if (!/^\d+$/.test(raw)) return { error: "Invalid blockNumber" };
