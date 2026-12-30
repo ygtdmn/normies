@@ -1,15 +1,19 @@
 import "dotenv/config";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPublicClient, createWalletClient, http, parseAbi, type Hex, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, http, parseAbi, parseAbiItem, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry, mainnet, sepolia } from "viem/chains";
 import { buildEpoch, type EpochAddresses, type EpochFile } from "./build.js";
+import { configHash, isRulesHash, rulesDifferences } from "./config.js";
+import { epochFilePath, lockRevshareDir, publishEpochFile, REVSHARE_DIR, writeWorkFile } from "./files.js";
 import { safeBatch } from "./proposal.js";
 import { confirmPublished, epochUrl } from "./publish.js";
 import {
+    endAtOrAfter,
     epochEndBlock,
     epochMismatches,
+    fileProblems,
     postedMismatches,
     prePostProblems,
     requireIndependentVerifier,
@@ -21,7 +25,7 @@ import {
  * Revenue share epochs from the command line.
  *
  *   pnpm revshare build --epoch <id> --from <block> --to <block> [--amount <wei>]
- *   pnpm revshare verify <epoch.json>
+ *   pnpm revshare verify <epoch.json> [--config-from-file]
  *   pnpm revshare run [--dry-run]
  *
  * A posted root opens for claims POST_DELAY (24 hours) later and pays out for good from then on; only a guardian can
@@ -47,8 +51,9 @@ import {
  * `build` and `verify` are the manual path. `build` needs the epoch id explicitly (the pool's next id can move
  * while a build runs) and writes <REVSHARE_DIR>/epochs/<id>.json. `verify` rebuilds a file from chain state,
  * amount included, and then checks it against the pool: a posted epoch must match what the pool recorded, an
- * unposted one must be postable right now. Run it on an RPC other than the one that built the file, before
- * anyone sends the postEpoch call.
+ * unposted one must be postable right now. The file has to use the rules in config.ts (or, for an epoch posted under
+ * earlier ones, those); --config-from-file rebuilds it under whatever rules it carries. Run it on an RPC other than
+ * the one that built the file, before anyone sends the postEpoch call.
  */
 /**
  * Env: RPC_URL (an archive node), CHAIN_ID (1, 11155111 or 31337), NORMIES_ADDRESS (mainnet Normies by default),
@@ -62,7 +67,6 @@ import {
  */
 const RPC_URL = process.env.RPC_URL;
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 1);
-const REVSHARE_DIR = process.env.REVSHARE_DIR ?? "data/revshare";
 
 // A local Anvil mainnet fork carries mainnet's Multicall3, but viem's foundry chain definition does not list it.
 const anvilFork = {
@@ -188,12 +192,27 @@ function fail(problems: string[], what: string): void {
     throw new Error(`${what}:\n  - ${problems.join("\n  - ")}`);
 }
 
-function writeEpochFile(epoch: EpochFile): string {
-    const dir = join(REVSHARE_DIR, "epochs");
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, `${epoch.epochId}.json`);
-    writeFileSync(path, `${JSON.stringify(epoch, null, 2)}\n`);
-    return path;
+const epochPostedEvent = parseAbiItem(
+    "event EpochPosted(uint256 indexed epochId, bytes32 root, uint256 amount, uint64 fromBlock, uint64 toBlock, uint64 claimableAt, uint64 sweepableAt, bytes32 configHash, string dataURI)",
+);
+
+/**
+ * What an epoch's EpochPosted event says about its rules and file; the pool does not store either. The block comes
+ * from a search over the pool's next id, because many nodes answer eth_getLogs for a few blocks only.
+ */
+async function postedEvent(pool: `0x${string}`, file: EpochFile) {
+    const id = BigInt(file.epochId);
+    let first = BigInt(file.toBlock) + 1n;
+    let last = await publicClient.getBlockNumber();
+    while (first < last) {
+        const blockNumber = (first + last) / 2n;
+        const next = await publicClient.readContract({ address: pool, abi: opsAbi, functionName: "nextEpochId", blockNumber });
+        if (next > id) last = blockNumber;
+        else first = blockNumber + 1n;
+    }
+    const [log] = await publicClient.getLogs({ address: pool, event: epochPostedEvent, args: { epochId: id }, fromBlock: first, toBlock: first });
+    if (!log) throw new Error(`no EpochPosted event for epoch ${id} in block ${first}`);
+    return log.args;
 }
 
 // ──────────────────────────────────────────────
@@ -220,7 +239,6 @@ interface PendingApproval {
 
 const approvalRequired = () => /^(1|true|yes)$/i.test(process.env.REVSHARE_REQUIRE_APPROVAL ?? "");
 const pendingPath = (epochId: string | bigint) => join(REVSHARE_DIR, "pending", `${epochId}.json`);
-const epochFilePath = (epochId: string | bigint) => join(REVSHARE_DIR, "epochs", `${epochId}.json`);
 const ADMIN = "sudo normies revshare";
 
 function writePending(epoch: EpochFile, dataURI: string): PendingApproval {
@@ -263,7 +281,7 @@ async function approveEpoch(epochId: string): Promise<void> {
     if (!existsSync(pendingPath(epochId))) throw new Error(`no epoch ${epochId} is waiting for approval`);
     const pending = JSON.parse(readFileSync(pendingPath(epochId), "utf8")) as PendingApproval;
     const epoch = JSON.parse(readFileSync(epochFilePath(epochId), "utf8")) as EpochFile;
-    if (epoch.root !== pending.root || epoch.total !== pending.total) {
+    if (epoch.root !== pending.root || epoch.total !== pending.total || fileProblems(epoch).length > 0) {
         throw new Error(`the epoch file changed since it was built (root ${epoch.root}); reject it and let the job rebuild`);
     }
     const a = addresses();
@@ -275,8 +293,16 @@ async function approveEpoch(epochId: string): Promise<void> {
 }
 
 /** Drops a waiting epoch; the next run builds the same range again (and asks again). */
-function rejectEpoch(epochId: string): void {
+async function rejectEpoch(epochId: string): Promise<void> {
+    if (!/^\d+$/.test(epochId)) throw new Error("reject needs an epoch id");
     if (!existsSync(pendingPath(epochId))) throw new Error(`no epoch ${epochId} is waiting for approval`);
+    // An approve can post and still fail afterwards. From then on holders claim with this file, so it stays.
+    const nextEpochId = await publicClient.readContract({ address: addresses().pool, abi: opsAbi, functionName: "nextEpochId" });
+    if (BigInt(epochId) < nextEpochId) {
+        rmSync(pendingPath(epochId), { force: true });
+        console.log(`epoch ${epochId} is already posted, so its file stays; if it is wrong, the Operations Safe can cancelEpoch(${epochId}) until its claims open`);
+        return;
+    }
     rmSync(pendingPath(epochId), { force: true });
     rmSync(epochFilePath(epochId), { force: true });
     console.log(`epoch ${epochId} rejected: its file is withdrawn and the next run builds the range again`);
@@ -373,16 +399,22 @@ async function runEpoch(dryRun: boolean, replaceProposal: boolean) {
             settledAt = r.blockNumber;
             console.log(`pool unwrapped ${poolWeth} wei of WETH in block ${r.blockNumber}`);
         }
+        // Anyone can release, and a guardian can cancel, minutes before this run. Both were read at the latest block
+        // above, so the epoch has to reach it too, or that money would only count for the next one. (A local chain
+        // stands still when nothing is sent to it.)
+        const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+        if (CHAIN_ID !== 31_337 && head > settledAt) settledAt = head;
+        if (settledAt > 0n) console.log(`waiting until block ${settledAt} is final (about 15 minutes)`);
     }
 
-    // 3. The epoch ends at a finalized block (and at least EPOCH_FINALITY_BLOCKS deep) that already includes those
-    //    transfers, so neither a reorg nor a late transfer can change what it covers.
-    let toBlock = epochEndBlock(await publicClient.getBlockNumber(), await finalizedBlock(publicClient), finality);
-    while (settledAt > 0n && toBlock < settledAt) {
-        await new Promise((r) => setTimeout(r, 15_000));
-        toBlock = epochEndBlock(await publicClient.getBlockNumber(), await finalizedBlock(publicClient), finality);
-    }
-    if (settledAt > 0n) console.log(`release/unwrap in block ${settledAt} is final; epoch ends at ${toBlock}`);
+    // 3. The epoch ends at a finalized block (and at least EPOCH_FINALITY_BLOCKS deep) that already includes all
+    //    that, so neither a reorg nor a late transfer can change what it covers.
+    const toBlock = await endAtOrAfter(
+        settledAt,
+        async () => epochEndBlock(await publicClient.getBlockNumber(), await finalizedBlock(publicClient), finality),
+        () => new Promise((r) => setTimeout(r, 15_000)),
+    );
+    if (settledAt > 0n) console.log(`block ${settledAt} is final; epoch ends at ${toBlock}`);
     if (toBlock < fromBlock + minBlocks - 1n) {
         console.log(`epoch ${nextEpochId} would cover only ${toBlock - fromBlock + 1n} blocks (from ${fromBlock} to ${toBlock}); nothing to post yet`);
         return;
@@ -398,12 +430,12 @@ async function runEpoch(dryRun: boolean, replaceProposal: boolean) {
         return;
     }
     const epoch = await buildEpoch(publicClient, a, { fromBlock, toBlock, epochId: nextEpochId });
-    const path = writeEpochFile(epoch);
-    console.log(`epoch ${epoch.epochId}: blocks ${fromBlock}..${toBlock}, ${epoch.leaves.length} payouts, ${epoch.total} wei of ${epoch.amount} -> ${path}`);
     if (BigInt(epoch.total) === 0n) {
-        console.log("nothing to pay out; not posting");
+        console.log(`epoch ${epoch.epochId}: ${epoch.amount} wei is too little to pay out; not posting`);
         return;
     }
+    const path = writeWorkFile(epoch, dryRun);
+    console.log(`epoch ${epoch.epochId}: blocks ${fromBlock}..${toBlock}, ${epoch.leaves.length} payouts, ${epoch.total} wei of ${epoch.amount} -> ${path}`);
     // 5. Rebuild from scratch on the second provider: its own amount, its own samples, its own scores.
     if (verifierUrl) {
         const second = makeClient(verifierUrl);
@@ -420,7 +452,9 @@ async function runEpoch(dryRun: boolean, replaceProposal: boolean) {
         return;
     }
 
-    // 7. The payout table must be public before its root is: the file is served from this server's REVSHARE_DIR.
+    // 7. The payout table must be public before its root is: the file is served from this server's REVSHARE_DIR. The
+    //    pool still counts this id as its next one, so no posted epoch's file can be the one it replaces.
+    publishEpochFile(epoch);
     const dataURI = await confirmPublished(epoch);
     console.log(`epoch file is public: ${dataURI}`);
     if (approvalRequired()) {
@@ -483,6 +517,9 @@ async function postEpochOnChain(
 async function main() {
     const [command, ...args] = process.argv.slice(2);
 
+    // Everything that writes to REVSHARE_DIR, but for a dry run and the reminder.
+    if (["build", "approve", "reject"].includes(command) || (command === "run" && !args.includes("--dry-run"))) await lockRevshareDir();
+
     if (command === "build") {
         const from = flag(args, "from");
         const to = flag(args, "to");
@@ -496,7 +533,17 @@ async function main() {
             epochId: BigInt(id),
             amount: flag(args, "amount") ? BigInt(flag(args, "amount")!) : undefined,
         });
-        const path = writeEpochFile(epoch);
+        if (BigInt(epoch.total) === 0n) {
+            console.log(`epoch ${id}: ${epoch.amount} wei is too little to pay out; no file written`);
+            return;
+        }
+        // Rebuilding a posted epoch's file is fine; replacing it with another epoch's is not.
+        const pool = epoch.addresses.pool as `0x${string}`;
+        if (BigInt(id) < (await publicClient.readContract({ address: pool, abi: opsAbi, functionName: "nextEpochId" }))) {
+            const posted = await publicClient.readContract({ address: pool, abi: opsAbi, functionName: "getEpoch", args: [BigInt(id)] });
+            if (posted.status !== STATUS_CANCELLED) fail(postedMismatches(epoch, posted), `epoch ${id} is already posted and this build is another epoch, so its file stays as it is`);
+        }
+        const path = publishEpochFile(epoch);
         const dataURI = epochUrl(epoch.epochId);
         console.log(`epoch ${epoch.epochId}: ${epoch.leaves.length} payouts, ${epoch.total} wei of ${epoch.amount} -> ${path}`);
         console.log(`samples: ${epoch.sampleBlocks.join(", ")}`);
@@ -516,6 +563,14 @@ async function main() {
         const file = (
             /^https?:\/\//.test(path) ? await (await fetch(path)).json() : JSON.parse(readFileSync(path, "utf8"))
         ) as EpochFile;
+        // Checked first: under other rules a rebuild proves only that the file agrees with itself.
+        if (!isRulesHash(configHash(file.config), BigInt(file.epochId))) {
+            console.error(`DIFFERENT RULES epoch ${file.epochId} was not scored with the rules in config.ts:\n  - ${rulesDifferences(file.config).join("\n  - ")}`);
+            if (!args.includes("--config-from-file")) {
+                console.error("Is this checkout up to date? To rebuild the file under its own rules anyway: --config-from-file");
+                process.exit(1);
+            }
+        }
         const a = addresses();
         const options = { fromBlock: BigInt(file.fromBlock), toBlock: BigInt(file.toBlock), epochId: BigInt(file.epochId), config: file.config };
         // The amount is recomputed from the pool at toBlock, unless the file was built with a deliberate --amount.
@@ -543,11 +598,13 @@ async function main() {
                 process.exit(1);
             }
             const differs = postedMismatches(file, { root: posted.root, amount: posted.amount, fromBlock: posted.fromBlock, toBlock: posted.toBlock });
+            const event = await postedEvent(a.pool, file);
+            if (event.configHash !== file.configHash) differs.push(`configHash: file ${file.configHash}, pool ${event.configHash}`);
             if (differs.length > 0) {
                 console.error(`POSTED DIFFERENTLY epoch ${file.epochId}:\n  - ${differs.join("\n  - ")}`);
                 process.exit(1);
             }
-            console.log(`epoch ${file.epochId} matches what the pool recorded`);
+            console.log(`epoch ${file.epochId} matches what the pool recorded; its file is ${event.dataURI}`);
             return;
         }
         const blockers = prePostProblems(file, pool);
@@ -565,7 +622,7 @@ async function main() {
     }
 
     if (command === "reject") {
-        rejectEpoch(args[0] ?? "");
+        await rejectEpoch(args[0] ?? "");
         return;
     }
 
@@ -579,7 +636,7 @@ async function main() {
         return;
     }
 
-    console.error("usage: revshare build --epoch <id> --from <block> --to <block> [--amount <wei>] | verify <epoch.json> | run [--dry-run] [--replace-proposal] | pending | approve <id> | reject <id>");
+    console.error("usage: revshare build --epoch <id> --from <block> --to <block> [--amount <wei>] | verify <epoch.json> [--config-from-file] | run [--dry-run] [--replace-proposal] | pending | approve <id> | reject <id>");
     process.exit(1);
 }
 

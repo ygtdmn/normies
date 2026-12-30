@@ -1,4 +1,5 @@
 import type { EpochFile } from "./build.js";
+import { buildTree, type EpochLeaf } from "./merkle.js";
 
 /**
  * The checks that stand between a built epoch and postEpoch. A posted root pays out for good once its claims open
@@ -37,7 +38,24 @@ export function epochMismatches(a: EpochFile, b: EpochFile): string[] {
     same("sampleBlocks", a.sampleBlocks.join(","), b.sampleBlocks.join(","));
     same("leaves", a.leaves.length, b.leaves.length);
     same("root", a.root, b.root);
+    if (a.leaves.length === b.leaves.length) {
+        // The leaves are what holders claim with, so they are compared one by one. Naming the first is enough.
+        const text = ({ index, account, amount, proof }: EpochLeaf) => JSON.stringify([index, account.toLowerCase(), amount, proof]);
+        const at = a.leaves.findIndex((leaf, i) => text(leaf) !== text(b.leaves[i]));
+        if (at !== -1) {
+            const [x, y] = [a.leaves[at], b.leaves[at]];
+            same(`leaf ${at}`, `${x.index} ${x.account} ${x.amount}`, `${y.index} ${y.account} ${y.amount}`);
+            if (x.proof.join() !== y.proof.join()) out.push(`leaf ${at}: the proofs differ`);
+        }
+    }
     return out;
+}
+
+/** What does not add up inside a file: its root, total and proofs have to follow from its own leaves. */
+export function fileProblems(file: EpochFile): string[] {
+    const payouts = file.leaves.map(({ account, amount }) => ({ account, amount: BigInt(amount) }));
+    const total = payouts.reduce((sum, p) => sum + p.amount, 0n);
+    return epochMismatches(file, { ...file, ...buildTree(BigInt(file.epochId), payouts), total: total.toString() });
 }
 
 /** The newest epoch that is not cancelled, when its claims have not opened yet. */
@@ -99,6 +117,15 @@ export function postedMismatches(epoch: EpochFile, posted: PostedEpoch): string[
     if (posted.fromBlock !== BigInt(epoch.fromBlock)) out.push(`fromBlock: file ${epoch.fromBlock}, pool ${posted.fromBlock}`);
     if (posted.toBlock !== BigInt(epoch.toBlock)) out.push(`toBlock: file ${epoch.toBlock}, pool ${posted.toBlock}`);
     return out;
+}
+
+/** Asks for the block an epoch would end at until that is `block` or later. */
+export async function endAtOrAfter(block: bigint, end: () => Promise<bigint>, wait: () => Promise<unknown>): Promise<bigint> {
+    for (;;) {
+        const toBlock = await end();
+        if (toBlock >= block) return toBlock;
+        await wait();
+    }
 }
 
 /**
