@@ -1,3 +1,5 @@
+import { toEventSignature, type AbiEvent } from "viem";
+
 /**
  * What the watcher looks at (mainnet). Every owner action on these contracts goes through the Admin Safe, so the Safe
  * executions cover the contracts that emit no event of their own (minters, renderers); the events below add what
@@ -32,6 +34,14 @@ export const CONTRACTS: Record<string, string> = Object.fromEntries(
         NormiesZombieStorage: "0xA331bD22C90D1DA096934Db8bc6b69F0e1491E26",
         NormiesZombie: "0x18533ad55a54c3847Da06A48b51aD7DcB2551202",
         NormiesRendererV5: "0x7c726f02C5e840e1656b522A5C22caaf87C1C35C",
+        NormiesArenaStorage: "0x235403069C8516369Eb36d29bb1a498a469Ab9f0",
+        NormiesArena: "0x821D175F6b1B271bA3c62E63270157e6Ad48018B",
+        NormiesArenaQueue: "0x5E7A4410375Ce710C04957aa9Ae33467ffD1f9d0",
+        NormiesArenaSkins: "0x3F298B7b7d5300Aab34a22470b8d1d54b8b30A05",
+        NormiesArenaMigrator: "0x16f8620B88cDee0EecF783735f00b7AEACD540Fd",
+        NormiesPixelGifts: "0x0309407B7D56a99f32d4Ceb67e21bC1803b5aA8e",
+        NormiesTeamSplitter: "0xb195C9632b89f1f062F2E66c3Ca5511b74bBe929",
+        ERC721Multisend: "0xc1DCb64ADC1eC0Fc21276c7D12eA78874777b59E",
     }).map(([name, address]) => [address.toLowerCase(), name]),
 );
 
@@ -53,8 +63,8 @@ export const nameOf = (address: string) => {
 export type Severity = "urgent" | "notice";
 
 /**
- * The events watched, by severity. "urgent" mentions DISCORD_MENTION: ownership, roles, writers, money routes and
- * epochs, which should only ever happen when you did them yourself. "notice": operating changes (pauses, prices).
+ * The events watched, by name, or by full signature where one name means different things. "urgent" mentions DISCORD_MENTION: ownership, roles, writers, money routes and
+ * epochs, which should only ever happen when you did them yourself. "notice": operating changes (pauses, prices, gifts).
  * High-volume user events (transfers, burns, listings, claims) are not watched.
  */
 export const WATCHED_EVENTS: Record<string, Severity> = {
@@ -64,7 +74,7 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     // unless the owner completes it, which is an Admin Safe execution (urgent) and then OwnershipTransferred (urgent).
     OwnershipHandoverRequested: "notice",
     OwnershipHandoverCanceled: "notice",
-    RolesUpdated: "urgent",
+    RolesUpdated: "urgent", // a notice when nothing changed (anyone can renounce a role they do not hold)
     MoverRolesSet: "urgent",
     AuthorizedWriterSet: "urgent",
     CooldownSet: "urgent",
@@ -72,11 +82,17 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     FeeRecipientsSet: "urgent",
     TeamSet: "urgent",
     PoolBpsSet: "urgent",
-    Withdrawn: "urgent",
+    "Withdrawn(address,uint256)": "urgent", // the pool's; the Arena's Withdrawn is a holder taking pixels out
     EpochPosted: "urgent",
     EpochCancelled: "urgent",
     DefaultRoyaltySet: "urgent",
     TokenRoyaltySet: "urgent",
+    // the Arena's pixels
+    AdapterSet: "urgent",
+    TreasurySet: "urgent",
+    SponsorshipReleased: "urgent",
+    Rescued: "urgent",
+    "Swept(address,uint256)": "urgent", // the Arena's; the pool's Swept is an old epoch's leftover, open to anyone
     // the NFT and the old contracts
     MinterAddressSet: "urgent",
     TransferValidatorUpdated: "urgent",
@@ -88,6 +104,7 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     ZombieSet: "urgent",
     // operating changes
     PausedSet: "notice",
+    PauseChanged: "notice",
     AllowancesPausedSet: "urgent",
     FeeConfigSet: "notice",
     MinPricePerPixelSet: "notice",
@@ -99,6 +116,14 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     LegendaryCanvasSet: "notice",
     LegendaryCanvasCleared: "notice",
     BatchMetadataUpdate: "notice",
+    EntryPriceSet: "notice",
+    FreeRoundSet: "notice",
+    MaxBatchSet: "notice",
+    PriceSet: "notice",
+    RoundCancelled: "notice",
+    GiftedToWallet: "notice",
+    GiftedToNormie: "notice",
+    GiftedToArena: "notice",
     // the Safes themselves
     ExecutionSuccess: "notice", // upgraded to urgent for the Admin Safe
     ExecutionFailure: "notice",
@@ -113,3 +138,6 @@ export const WATCHED_EVENTS: Record<string, Severity> = {
     ExecutionFromModuleSuccess: "urgent",
     ExecutionFromModuleFailure: "urgent",
 };
+
+/** An event's severity, or undefined when it is not watched. */
+export const severityOf = (event: AbiEvent): Severity | undefined => WATCHED_EVENTS[toEventSignature(event)] ?? WATCHED_EVENTS[event.name];
