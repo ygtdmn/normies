@@ -1,3 +1,4 @@
+import "./helpers/env.js";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { parseInternalKeys } from "../src/config.js";
@@ -43,7 +44,12 @@ describe("what a request costs", () => {
         expect(costOf("/normie/1/image.svg", noQuery)).toBe(1);
         expect(costOf("/normie/images", ids(200))).toBe(5);
         expect(costOf("/normie/images", ids(10))).toBe(2);
-        expect(costOf("/normie/all/original/data", noQuery)).toBe(10);
+        for (const dump of ["", "/data", "/traits", "/traits/binary", "/pixels", "/canvas"]) {
+            expect(costOf(`/normie/all/original${dump}`, noQuery)).toBe(10);
+        }
+        expect(costOf("/rarity/historical/100/stats", noQuery)).toBe(3);
+        expect(costOf("/rarity/normie/7/refresh", noQuery)).toBe(3);
+        expect(costOf("/rarity/normie/7", noQuery)).toBe(1);
         expect(costOf("/agents/persona-preview/5", noQuery)).toBe(5);
         expect(costOf("/history/normie/1/versions", (n) => (n === "pixels" ? "1" : undefined))).toBe(2);
         expect(costOf("/history/normie/1/versions", noQuery)).toBe(1);

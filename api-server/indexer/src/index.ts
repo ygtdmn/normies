@@ -24,6 +24,7 @@ import {
   upsertCanvasState,
   upsertDefaultCanvasState,
 } from "./lib/canvas-state.js";
+import { claimBurnedTokens } from "./lib/burns.js";
 import v1DirectWrites from "../history/v1-storage-direct-writes.json";
 const ZOMBIE_CONFIG_ID = "global";
 const REVEAL_PHRASE =
@@ -38,6 +39,9 @@ if (REVEAL_HASH !== EXPECTED_REVEAL_HASH) {
 
 const commitPixelCountsABI = parseAbi([
   "function commitPixelCounts(uint256 commitId) view returns (uint256[])",
+]);
+const delegationSnapshotBlockABI = parseAbi([
+  "function delegationSnapshotBlock() view returns (uint256)",
 ]);
 const canvasStorageABI = parseAbi([
   "function canvasStorage() view returns (address)",
@@ -66,6 +70,22 @@ async function readCanvasStorageAddress(context: IndexingContext, canvasAddress:
     functionName: "canvasStorage",
     args: [],
   }) as Promise<`0x${string}`>;
+}
+
+/**
+ * True for a V1 delegation change the V2 canvas does not know: V2 took the delegations over as they stood at its
+ * snapshot block, and the V1 contract still accepts changes after it. The snapshot is written once, so any later read
+ * of it is good for every event.
+ */
+async function isAfterDelegationSnapshot(context: IndexingContext, blockNumber: bigint): Promise<boolean> {
+  const snapshotBlock = await context.client.readContract({
+    address: process.env.PONDER_CANVAS_STORAGE_V2_ADDRESS as `0x${string}`,
+    abi: delegationSnapshotBlockABI,
+    functionName: "delegationSnapshotBlock",
+    args: [],
+    cache: "immutable",
+  }) as bigint;
+  return snapshotBlock > 0n && blockNumber > snapshotBlock;
 }
 
 function zombieStorageAddress(): `0x${string}` {
@@ -315,6 +335,7 @@ ponder.on("Normies:Transfer", async ({ event, context }) => {
   if (to === ZERO_ADDRESS) {
     await context.db.delete(normieOwner, { tokenId });
     await context.db.delete(delegation, { tokenId });
+    const state = await context.db.find(canvasTokenState, { tokenId });
     await upsertCanvasState(
       context,
       tokenId,
@@ -327,11 +348,14 @@ ponder.on("Normies:Transfer", async ({ event, context }) => {
         gridSize: 40,
         baseCleared: false,
         lockedPixels: 0,
+        // On the V2 ledger AttachedChanged alone moves the balance: a burn that skips the canvas leaves the pixels
+        // attached on-chain, where pixel_supply still counts them.
+        ...(state?.migrated ? { actionPoints: state.actionPoints } : {}),
       },
       eventMeta(event),
     );
 
-    // Track every burn for history (correlate with burn_commitment via txHash)
+    // Track every burn for history. BurnCommitted, later in the same transaction, claims the ones it burned.
     await context.db
       .insert(burnedToken)
       .values({
@@ -339,6 +363,7 @@ ponder.on("Normies:Transfer", async ({ event, context }) => {
         txHash: event.transaction.hash,
         blockNumber: event.block.number,
         timestamp: event.block.timestamp,
+        logIndex: Number(event.log.logIndex),
       })
       .onConflictDoNothing();
   } else {
@@ -366,6 +391,7 @@ ponder.on("NormiesMinterV2:Mint", async ({ event, context }) => {
 // ──────────────────────────────────────────────
 
 ponder.on("NormiesCanvas:DelegateSet", async ({ event, context }) => {
+  if (await isAfterDelegationSnapshot(context, event.block.number)) return;
   const { tokenId, delegate } = event.args;
   const meta = eventMeta(event);
   const delegateSetBy = event.transaction.from;
@@ -378,6 +404,7 @@ ponder.on("NormiesCanvas:DelegateSet", async ({ event, context }) => {
 });
 
 ponder.on("NormiesCanvas:DelegateRevoked", async ({ event, context }) => {
+  if (await isAfterDelegationSnapshot(context, event.block.number)) return;
   const { tokenId } = event.args;
   await context.db.delete(delegation, { tokenId });
   await upsertCanvasState(
@@ -423,6 +450,7 @@ ponder.on("NormiesCanvas:BurnCommitted", async ({ event, context }) => {
     txHash: event.transaction.hash,
     revealed: false,
   });
+  await claimBurnedTokens(context, `1-${commitId}`, Number(tokenCount), event.transaction.hash);
 });
 
 ponder.on("NormiesCanvas:BurnRevealed", async ({ event, context }) => {
@@ -477,6 +505,7 @@ ponder.on("NormiesCanvas:PixelsTransformed", async ({ event, context }) => {
     blockNumber: event.block.number,
     timestamp: event.block.timestamp,
     txHash: event.transaction.hash,
+    logIndex: Number(event.log.logIndex),
   });
   await upsertCanvasState(
     context,
@@ -518,6 +547,7 @@ ponder.on("NormiesCanvasStorageV2:setup", async ({ context }) => {
       transformBitmap: bitmap,
       gridSize: w.gridSize,
       cleared: w.cleared,
+      logIndex: 0,
       ...meta,
     });
     await upsertCanvasState(

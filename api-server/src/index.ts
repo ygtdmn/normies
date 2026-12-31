@@ -5,7 +5,7 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { HOST, PORT, PONDER_API_SECRET, PONDER_API_URL } from "./config.js";
 import { rateLimiter, rateLimitStats } from "./middleware/rate-limit.js";
-import { cacheHeaders } from "./middleware/cache-headers.js";
+import { cacheHeaders, errorsNoStore } from "./middleware/cache-headers.js";
 import { errorHandler } from "./middleware/error-handler.js";
 import { normie } from "./routes/normie.js";
 import { canvas } from "./routes/canvas.js";
@@ -27,10 +27,7 @@ import { closeListingStreams } from "./lib/listing-stream.js";
 
 const app = new Hono();
 
-app.use("*", async (c, next) => {
-    await next();
-    if (c.res.status >= 400) c.res.headers.set("Cache-Control", "no-store");
-});
+app.use("*", errorsNoStore);
 app.use("*", logger());
 // Browsers only let a page read these cross-origin when they are exposed. The site waits out a
 // 429 by Retry-After, so it has to be able to see it.

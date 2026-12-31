@@ -7,7 +7,7 @@
         "dev": "tsx watch src/index.ts",
         "build": "tsc && cp -r src/content dist/content",
         "start": "node dist/index.js",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
         "test": "vitest run",
         "revshare": "tsx src/revshare/cli.ts",
         "cutover:delegations": "tsx src/cutover/migrate-delegations.ts",
@@ -18,18 +18,18 @@
     "dependencies": {
         "@hono/node-server": "^2.1.5",
         "@openzeppelin/merkle-tree": "^1.0.8",
-        "@resvg/resvg-js": "^2.6.2",
         "dotenv": "^18.0.8",
         "hono": "^4.13.13",
         "lru-cache": "^11.5.3",
         "viem": "^2.57.8"
     },
     "devDependencies": {
+        "@resvg/resvg-js": "^2.6.2",
         "@types/node": "^24.19.2",
         "tsx": "^4.23.15",
         "typescript": "~6.0.3",
         "undici-types": ">=7.24.0 <7.30.6",
         "vitest": "^5.0.5"
     },
-    "packageManager": "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871"
+    "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0"
 }

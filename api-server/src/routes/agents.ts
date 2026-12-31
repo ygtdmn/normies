@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { parseTokenId, queryInt } from "../lib/validation.js";
 import {
     getCanvasInfo,
@@ -14,6 +14,7 @@ import {
     getAgentBindingByAgentId,
     getAgentBindings,
     getAllAgentBindings,
+    type AgentBindingData,
 } from "../services/ponder-data.js";
 import { buildLivePersona, buildAgentIdentity, personaSourceStats } from "../services/persona-live.js";
 import { limiter } from "../middleware/rate-limit.js";
@@ -73,21 +74,34 @@ async function cachedAgentResponse<T>(
     return out;
 }
 
+/** A failed read: the details go to the log, the caller gets the fixed message. */
+function badGateway(c: Context, error: string, err: unknown) {
+    console.error(`[ERROR] ${c.req.method} ${c.req.path}:`, err);
+    return c.json({ error }, 502);
+}
+
 /**
  * Resolve a Normie's agent identity from the indexer's AgentBound view. Returns
  * null only if the token has not been registered.
  */
 async function loadAgentRow(tokenId: bigint): Promise<AgentRow | null> {
     const binding = await getAgentBinding(NORMIES_ADDRESS, tokenId);
-    if (!binding) return null;
+    return binding ? toAgentRow(binding) : null;
+}
+
+function toAgentRow(binding: AgentBindingData): AgentRow {
     return {
-        tokenId,
+        tokenId: BigInt(binding.tokenId),
         agentId: BigInt(binding.agentId),
         chainId: CHAIN_ID,
         txHash: binding.txHash,
         registeredBy: binding.registeredBy,
         registeredAt: new Date(Number(binding.timestamp) * 1000),
     };
+}
+
+function isNormieBinding(binding: AgentBindingData): boolean {
+    return binding.tokenContract.toLowerCase() === NORMIES_ADDRESS.toLowerCase();
 }
 
 const agents = new Hono();
@@ -176,10 +190,7 @@ agents.get("/persona-preview/:tokenId", async (c) => {
         c.header("Access-Control-Allow-Origin", "*");
         return c.json(persona);
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Failed to build persona" },
-            502,
-        );
+        return badGateway(c, "Failed to build persona", err);
     }
 });
 
@@ -209,10 +220,7 @@ agents.get("/identity/:tokenId", async (c) => {
         c.header("Access-Control-Allow-Origin", "*");
         return c.json(identity);
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Failed to read agent identity" },
-            502,
-        );
+        return badGateway(c, "Failed to read agent identity", err);
     }
 });
 
@@ -306,20 +314,12 @@ agents.get("/by-agent-id/:agentId/info", async (c) => {
     try {
         binding = await getAgentBindingByAgentId(agentId);
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer lookup failed", err);
     }
-    if (!binding) return c.json({ error: "Agent not found" }, 404);
+    // The indexer knows agents of every collection; this route is about Normies.
+    if (!binding || !isNormieBinding(binding)) return c.json({ error: "Agent not found" }, 404);
 
-    const tokenId = BigInt(binding.tokenId);
-    const row = await loadAgentRow(tokenId);
-    if (!row) {
-        return c.json({ error: "Agent not found" }, 404);
-    }
-
-    const body = await buildAgentInfoBody(row, Number(tokenId));
+    const body = await buildAgentInfoBody(toAgentRow(binding), Number(binding.tokenId));
     c.header("Cache-Control", "public, max-age=30, s-maxage=60, stale-while-revalidate=300");
     c.header("Access-Control-Allow-Origin", "*");
     return c.json(body);
@@ -357,10 +357,7 @@ agents.get("/list", async (c) => {
             sort,
         });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer lookup failed", err);
     }
 
     // Resolve identity per row in parallel — buildAgentIdentity is cheap
@@ -432,17 +429,14 @@ agents.get("/search", async (c) => {
             const seen = new Set<string>();
             for (const b of [byAgent, byToken]) {
                 if (!b) continue;
-                if (b.tokenContract.toLowerCase() !== NORMIES_ADDRESS.toLowerCase()) continue;
+                if (!isNormieBinding(b)) continue;
                 if (seen.has(b.agentId)) continue;
                 seen.add(b.agentId);
                 items.push(await toItem(b));
             }
             return c.json({ items, hasMore: false });
         } catch (err) {
-            return c.json(
-                { error: err instanceof Error ? err.message : "Search failed" },
-                502,
-            );
+            return badGateway(c, "Search failed", err);
         }
     }
 
@@ -450,10 +444,7 @@ agents.get("/search", async (c) => {
         const items = await searchByName(q, limit);
         return c.json({ items, hasMore: items.length >= limit });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Search failed" },
-            502,
-        );
+        return badGateway(c, "Search failed", err);
     }
 });
 
@@ -467,10 +458,7 @@ agents.get("/count", async (c) => {
         c.header("Access-Control-Allow-Origin", "*");
         return c.json({ count: total });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer lookup failed", err);
     }
 });
 
@@ -554,10 +542,7 @@ agents.get("/image/:tokenId", async (c) => {
             "Access-Control-Allow-Origin": "*",
         });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Failed to render Normie SVG" },
-            502,
-        );
+        return badGateway(c, "Failed to render Normie SVG", err);
     }
 });
 
@@ -578,34 +563,37 @@ agents.get("/binding/:tokenId", async (c) => {
         c.header("Access-Control-Allow-Origin", "*");
         return c.json({ binding });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer lookup failed", err);
     }
 });
 
 // POST /agents/binding/batch — Normies-only batch lookup.
-//   body: { tokenIds: (string|number)[] }
+//   body: { tokenIds: (string|number)[] }, at most 1000 (what the indexer reads per request)
 //   returns: { bindings: { [tokenId]: AgentBinding } }
+const MAX_BATCH_BINDINGS = 1000;
+
 agents.post("/binding/batch", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-        tokenIds?: (string | number)[];
-    };
-    if (!Array.isArray(body.tokenIds) || body.tokenIds.length === 0) {
+    const body = (await c.req.json().catch(() => null)) as { tokenIds?: unknown } | null;
+    if (!Array.isArray(body?.tokenIds) || body.tokenIds.length === 0) {
         return c.json({ bindings: {} });
+    }
+    if (body.tokenIds.length > MAX_BATCH_BINDINGS) {
+        return c.json({ error: `Too many tokenIds (max ${MAX_BATCH_BINDINGS})` }, 400);
+    }
+    const tokenIds: number[] = [];
+    for (const raw of body.tokenIds) {
+        const result = parseTokenId(String(raw));
+        if ("error" in result) return c.json({ error: result.error }, 400);
+        tokenIds.push(result.tokenId);
     }
 
     try {
-        const bindings = await getAgentBindings(NORMIES_ADDRESS, body.tokenIds);
+        const bindings = await getAgentBindings(NORMIES_ADDRESS, tokenIds);
         c.header("Cache-Control", "public, max-age=30, s-maxage=60");
         c.header("Access-Control-Allow-Origin", "*");
         return c.json({ bindings });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer batch lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer batch lookup failed", err);
     }
 });
 
@@ -624,10 +612,7 @@ agents.get("/by-agent-id/:agentId", async (c) => {
         c.header("Access-Control-Allow-Origin", "*");
         return c.json({ binding });
     } catch (err) {
-        return c.json(
-            { error: err instanceof Error ? err.message : "Indexer lookup failed" },
-            502,
-        );
+        return badGateway(c, "Indexer lookup failed", err);
     }
 });
 

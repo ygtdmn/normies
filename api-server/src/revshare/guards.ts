@@ -1,4 +1,5 @@
 import type { EpochFile } from "./build.js";
+import { buildTree, type EpochLeaf } from "./merkle.js";
 
 /**
  * The checks that stand between a built epoch and postEpoch. A posted root pays out for good once its claims open
@@ -37,7 +38,24 @@ export function epochMismatches(a: EpochFile, b: EpochFile): string[] {
     same("sampleBlocks", a.sampleBlocks.join(","), b.sampleBlocks.join(","));
     same("leaves", a.leaves.length, b.leaves.length);
     same("root", a.root, b.root);
+    if (a.leaves.length === b.leaves.length) {
+        // The leaves are what holders claim with, so they are compared one by one. Naming the first is enough.
+        const text = ({ index, account, amount, proof }: EpochLeaf) => JSON.stringify([index, account.toLowerCase(), amount, proof]);
+        const at = a.leaves.findIndex((leaf, i) => text(leaf) !== text(b.leaves[i]));
+        if (at !== -1) {
+            const [x, y] = [a.leaves[at], b.leaves[at]];
+            same(`leaf ${at}`, `${x.index} ${x.account} ${x.amount}`, `${y.index} ${y.account} ${y.amount}`);
+            if (x.proof.join() !== y.proof.join()) out.push(`leaf ${at}: the proofs differ`);
+        }
+    }
     return out;
+}
+
+/** What does not add up inside a file: its root, total and proofs have to follow from its own leaves. */
+export function fileProblems(file: EpochFile): string[] {
+    const payouts = file.leaves.map(({ account, amount }) => ({ account, amount: BigInt(amount) }));
+    const total = payouts.reduce((sum, p) => sum + p.amount, 0n);
+    return epochMismatches(file, { ...file, ...buildTree(BigInt(file.epochId), payouts), total: total.toString() });
 }
 
 /** The newest epoch that is not cancelled, when its claims have not opened yet. */
@@ -53,7 +71,13 @@ export interface PoolState {
     unallocated: bigint;
     paused: boolean;
     unopened: UnopenedEpoch | null;
+    /** Seconds from the opening until the epoch can be swept. Fixed for good when it is posted. */
+    claimWindow: bigint;
 }
+
+const DAY = 86_400n;
+/** The pool itself has no upper limit, and an epoch that can never be swept keeps its unclaimed ETH for good. */
+const CLAIM_WINDOW_DAYS = { min: 30n, max: 730n };
 
 /**
  * Reasons not to post `epoch` against the pool as it is now. The pool itself rejects a gap in block ranges or an
@@ -69,6 +93,12 @@ export function prePostProblems(epoch: EpochFile, pool: PoolState): string[] {
         out.push(
             `epoch ${pool.unopened.id} has not opened for claims yet (opens ${new Date(Number(pool.unopened.claimableAt) * 1000).toISOString()}); ` +
                 "post after that, so there is never more than one epoch a cancel could still reach",
+        );
+    }
+    if (pool.claimWindow < CLAIM_WINDOW_DAYS.min * DAY || pool.claimWindow > CLAIM_WINDOW_DAYS.max * DAY) {
+        out.push(
+            `the pool's claim window is ${pool.claimWindow} seconds, outside ${CLAIM_WINDOW_DAYS.min} to ${CLAIM_WINDOW_DAYS.max} days; ` +
+                "an epoch keeps the window it was posted with, so correct it with setClaimWindow first",
         );
     }
     if (BigInt(epoch.epochId) !== pool.nextEpochId) {
@@ -99,6 +129,15 @@ export function postedMismatches(epoch: EpochFile, posted: PostedEpoch): string[
     if (posted.fromBlock !== BigInt(epoch.fromBlock)) out.push(`fromBlock: file ${epoch.fromBlock}, pool ${posted.fromBlock}`);
     if (posted.toBlock !== BigInt(epoch.toBlock)) out.push(`toBlock: file ${epoch.toBlock}, pool ${posted.toBlock}`);
     return out;
+}
+
+/** Asks for the block an epoch would end at until that is `block` or later. */
+export async function endAtOrAfter(block: bigint, end: () => Promise<bigint>, wait: () => Promise<unknown>): Promise<bigint> {
+    for (;;) {
+        const toBlock = await end();
+        if (toBlock >= block) return toBlock;
+        await wait();
+    }
 }
 
 /**

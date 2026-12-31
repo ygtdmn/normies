@@ -223,7 +223,7 @@ contract NormiesZombieTest is Test {
         assertEq(zombieStorage.poolIndexOf(2), expected1);
     }
 
-    function testLeafMatchesStandardMerkleTreeFormula() public {
+    function testLeafMatchesStandardMerkleTreeFormula() public view {
         assertEq(zombie.leafHash(4, user), keccak256(bytes.concat(keccak256(abi.encode(uint256(4), user)))));
     }
 

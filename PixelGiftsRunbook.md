@@ -25,7 +25,7 @@ fee and the price floor, so the revenue pool earns nothing on them. They reach o
 | --- | --- |
 | Only the picked wallet can give | `GIFTER_ROLE` (value 32), granted by the owner. The owner itself cannot give without the role. |
 | Only its own pixels | No function takes a `from`. Allowances are never used. |
-| Cooldowns still apply | The gifter can only give pixels past their cooldown. A wallet gift cools down for one minute in the receiver's wallet, like bought pixels. |
+| Cooldowns still apply | The gifter can only give pixels past their cooldown. A wallet gift cools down for one minute in the receiver's wallet, like bought pixels. Pixels still cooling there wait that minute again; pixels past their cooldown stay spendable. |
 | Wallet gifts: no ledger movers | A receiver holding a ledger mover role (market, canvas, Arena storage, queue, skins, this contract) is refused, and so are the zero address and the gifter itself. Other contracts (revenue pool, splitter, `NormiesArena`) are NOT refused, so check the address. |
 | Normie gifts belong to the Normie | Canvas: the holder paints with them or takes them out with `canvas.withdrawPixels`. Arena: the holder takes them out with `store.withdraw`. The gifter cannot take either back. |
 | Burned Normies refused | Reverts `Burned` for a burned or never minted id, and for a Normie on `0x…dEaD`. Ids of 10,000 or more revert `InvalidInput`. |
@@ -154,7 +154,8 @@ cast call 0x235403069C8516369Eb36d29bb1a498a469Ab9f0 'balanceOf(uint256)(uint256
 
 ### 7. After it is live
 
-- Add it to `api-server/src/watch/contracts.ts` so the watcher names it in Discord.
+- The watcher names it in Discord (`api-server/src/watch/contracts.ts`): role changes are urgent, gifts are notices. A
+  new deployment's address goes there.
 
 ## Reverts the gifter may see
 

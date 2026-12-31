@@ -1,8 +1,6 @@
+import "./helpers/env.js";
 import { beforeAll, describe, expect, it } from "vitest";
 
-// Config is evaluated at import time.
-process.env.PONDER_API_URL = "http://ponder.test";
-process.env.RPC_URL = "http://rpc.test";
 let currentSplit: typeof import("../src/services/revshare-data.js").currentSplit;
 beforeAll(async () => {
     ({ currentSplit } = await import("../src/services/revshare-data.js"));

@@ -95,12 +95,14 @@ export function tierOf(get: (name: string) => string | undefined): LimitedTier {
 
 /** Tokens a request takes, by what it costs the server. Most reads cost 1. */
 export function costOf(path: string, query: (name: string) => string | undefined): number {
-    if (path === "/normie/all/original/data") return 10;
+    if (path.startsWith("/normie/all/")) return 10;
     if (path === "/normie/images") {
         const ids = (query("ids") ?? "").split(",").filter(Boolean).length;
         return 1 + Math.ceil(Math.min(ids, 200) / 50);
     }
     if (path.startsWith("/agents/persona-preview/")) return 5;
+    // Both may have the whole collection scored again.
+    if (path.startsWith("/rarity/historical/") || /^\/rarity\/normie\/[^/]+\/refresh$/.test(path)) return 3;
     if (/^\/history\/normie\/\d+\/versions$/.test(path) && query("pixels") === "1") return 2;
     if (path.startsWith("/holders/") || path.startsWith("/rarity/holder/")) return 2;
     return 1;

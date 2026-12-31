@@ -61,6 +61,19 @@ export const REVSHARE_CONFIG: RevshareConfig = {
     arenaStorage: "0x235403069c8516369eb36d29bb1a498a469ab9f0",
 };
 
+/**
+ * The rules earlier epochs were posted with, by the last epoch that used them. Before REVSHARE_CONFIG changes, its
+ * hash is added here with the newest epoch posted under it, so `verify` still knows which rules each epoch had to use.
+ */
+const PAST_RULES: { version: number; lastEpoch: bigint; hash: `0x${string}` }[] = [
+    { version: 4, lastEpoch: 1n, hash: "0x3850887b2938d4542651e94b694ec45c9a56fc127b068001272072ca488847b4" },
+];
+
+/** Whether an epoch may carry this configHash: today's rules, or earlier ones up to the last epoch they were used for. */
+export function isRulesHash(hash: `0x${string}`, epochId: bigint): boolean {
+    return hash === configHash() || PAST_RULES.some((rules) => rules.hash === hash && epochId <= rules.lastEpoch);
+}
+
 /** Keys sorted at every level, so the hash does not depend on how the object was written down. */
 function canonical(value: unknown): string {
     if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -69,6 +82,14 @@ function canonical(value: unknown): string {
         return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
     }
     return JSON.stringify(value);
+}
+
+/** The fields in which `config` is not REVSHARE_CONFIG, for a person to look at. */
+export function rulesDifferences(config: RevshareConfig): string[] {
+    const [theirs, ours] = [config, REVSHARE_CONFIG].map((c) => new Map(Object.entries(c)));
+    return [...new Set([...ours.keys(), ...theirs.keys()])]
+        .filter((key) => canonical(theirs.get(key)) !== canonical(ours.get(key)))
+        .map((key) => `${key}: file ${canonical(theirs.get(key))}, rules ${canonical(ours.get(key))}`);
 }
 
 export function configHash(config: RevshareConfig = REVSHARE_CONFIG): `0x${string}` {

@@ -10,10 +10,22 @@ import {
     getPoolStatus,
     loadEpochFile,
 } from "../services/revshare-data.js";
+import { isPonderNotFound } from "../services/ponder-data.js";
 import { epochContext } from "../services/revshare-sources.js";
 
 const revshare = new Hono();
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const EPOCH_ID_RE = /^\d{1,9}$/;
+
+/** The indexed epoch, or null when there is none with this id. An indexer that cannot answer is an error. */
+async function findEpoch(id: string) {
+    try {
+        return await getEpoch(id);
+    } catch (err) {
+        if (isPonderNotFound(err)) return null;
+        throw err;
+    }
+}
 
 revshare.use("*", async (c, next) => {
     if (!REVSHARE_ENABLED) return c.json({ error: "Revenue share is not enabled" }, 404);
@@ -27,7 +39,8 @@ revshare.get("/status", async (c) => {
     try {
         return c.json(await getPoolStatus());
     } catch (err) {
-        return c.json({ error: err instanceof Error ? err.message : "Pool status unavailable" }, 502);
+        console.error("[ERROR] GET /revshare/status:", err);
+        return c.json({ error: "Pool status unavailable" }, 502);
     }
 });
 
@@ -44,13 +57,9 @@ revshare.get("/epochs", async (c) => {
 
 revshare.get("/epochs/:id", async (c) => {
     const id = c.req.param("id");
-    if (!/^\d+$/.test(id)) return c.json({ error: "Invalid epoch id" }, 400);
-    let epoch;
-    try {
-        epoch = await getEpoch(id);
-    } catch {
-        return c.json({ error: "Epoch not found" }, 404);
-    }
+    if (!EPOCH_ID_RE.test(id)) return c.json({ error: "Invalid epoch id" }, 400);
+    const epoch = await findEpoch(id);
+    if (!epoch) return c.json({ error: "Epoch not found" }, 404);
     const [file, context] = await Promise.all([loadEpochFile(id), epochContext(epoch)]);
     return c.json({
         ...epoch,
@@ -73,12 +82,17 @@ revshare.get("/files/:name", async (c) => {
     return c.json(file);
 });
 
+/** Only for a posted epoch, from the file it was posted with. The pool takes the claim from its `claimableAt` on. */
 revshare.get("/epochs/:id/proof/:address", async (c) => {
     const id = c.req.param("id");
     const address = c.req.param("address").toLowerCase();
+    if (!EPOCH_ID_RE.test(id)) return c.json({ error: "Invalid epoch id" }, 400);
     if (!ADDRESS_RE.test(address)) return c.json({ error: "Invalid address" }, 400);
+    const epoch = await findEpoch(id);
+    if (!epoch) return c.json({ error: "Epoch not found" }, 404);
+    if (epoch.status !== "posted") return c.json({ error: `This epoch was ${epoch.status}` }, 404);
     const file = await loadEpochFile(id);
-    if (!file) return c.json({ error: "Epoch file not published" }, 404);
+    if (!file || file.root !== epoch.root) return c.json({ error: "Epoch file not published" }, 404);
     const leaf = file.leaves.find((l) => l.account.toLowerCase() === address);
     if (!leaf) return c.json({ error: "No payout for this address in this epoch" }, 404);
     return c.json({ epochId: file.epochId, root: file.root, ...leaf });
