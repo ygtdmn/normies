@@ -267,16 +267,21 @@ contract NormiesPersonaGeneratorV1 is INormiesPersonaGenerator {
     /**
      * @dev Pixel diff between the active base (zombie or original, 40x40) and the overlay, both brought to the
      *      token's grid: added = overlay on where the base is off, removed = overlay on where the base is on. Mirrors
-     *      the API's computePixelDiff, including giving up (no diff line) when a bitmap is larger than the grid.
+     *      the API's computePixelDiff, including giving up (no diff line) when a bitmap is larger than the grid. A
+     *      blank canvas has no base art, so every overlay pixel on it is added.
      */
     function _diff(uint256 tokenId) internal view returns (bool ok, uint256 added, uint256 removed) {
         uint256 grid = canvasStorage.gridSize(tokenId);
         bytes memory overlay = _fit(canvasStorage.getTransformedImageData(tokenId), grid);
         if (overlay.length == 0) return (false, 0, 0);
-        bool isZombie = address(zombie) != address(0) && zombie.isZombie(tokenId);
-        bytes memory base =
-            _fit(isZombie ? zombie.getZombieBitmap(tokenId) : normiesStorage.getTokenRawImageData(tokenId), grid);
-        if (base.length == 0) return (false, 0, 0);
+        bytes memory base;
+        if (canvasStorage.baseCleared(tokenId)) {
+            base = new bytes(overlay.length);
+        } else {
+            bool isZombie = address(zombie) != address(0) && zombie.isZombie(tokenId);
+            base = _fit(isZombie ? zombie.getZombieBitmap(tokenId) : normiesStorage.getTokenRawImageData(tokenId), grid);
+            if (base.length == 0) return (false, 0, 0);
+        }
         (added, removed) = _countDiff(overlay, base, grid);
         ok = true;
     }

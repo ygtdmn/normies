@@ -203,7 +203,7 @@ function shadowCompare(tokenId: number, indexedCount: number, local: Persona): v
                 shadowStats.matched++;
                 return;
             }
-            const burned = await getBurnedToken(tokenId).then((rows) => rows.length > 0, () => false);
+            const burned = await getBurnedToken(tokenId).then(() => true, () => false);
             if (burned) {
                 shadowStats.burnedDiffers++;
                 return;

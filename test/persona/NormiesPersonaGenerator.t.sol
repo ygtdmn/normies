@@ -202,6 +202,25 @@ contract NormiesPersonaGeneratorTest is PersonaBase {
         assertEq(inputs.removed, 0);
     }
 
+    function test_everyPixelIsAddedOnABlankCanvas() public {
+        bytes memory art = new bytes(200);
+        bytes memory overlay = new bytes(200);
+        art[0] = 0xFF;
+        overlay[0] = 0xF0; // on in the old art too, which a blank canvas no longer has
+        store.setToken(16, _traits(0, 0, 0, 0, 0, 0, 0, 0), art);
+        zombie.setZombie(17, art);
+        store.setToken(17, _traits(0, 0, 0, 0, 0, 0, 0, 0), art);
+        for (uint256 id = 16; id <= 17; ++id) {
+            canvas.setCanvas(id, true, 10, 50, overlay);
+            assertEq(gen.inputsOf(id, 1).removed, 4);
+            canvas.setBaseCleared(id, true);
+            PersonaInputs memory inputs = gen.inputsOf(id, 1);
+            assertTrue(inputs.hasDiff);
+            assertEq(inputs.added, 4);
+            assertEq(inputs.removed, 0);
+        }
+    }
+
     function test_noDiffWhenOverlayIsLargerThanGrid() public {
         store.setToken(15, _traits(0, 0, 0, 0, 0, 0, 0, 0), new bytes(200));
         canvas.setCanvas(15, true, 10, 40, new bytes(313));
