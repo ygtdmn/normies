@@ -4,12 +4,14 @@
  * (tokenId, traits) pair the entry is stable for the life of the agent
  * binding. We walk the full binding list on first use, enrich each row
  * with identity (cached), and keep the flat array around for substring
- * filtering. A periodic rebuild picks up newly registered agents.
+ * filtering. A search on a list older than five minutes waits for a rebuild,
+ * which picks up newly registered agents; if it fails, the previous list answers.
  */
 
 import { NORMIES_ADDRESS } from "../config.js";
 import { getAllAgentBindings, type AgentBindingData } from "./ponder-data.js";
 import { buildAgentIdentity } from "./persona-live.js";
+import { warmTokenData } from "./token-data.js";
 
 export interface AgentIndexEntry {
     agentId: string;
@@ -22,11 +24,13 @@ export interface AgentIndexEntry {
 }
 
 const REBUILD_TTL_MS = 5 * 60 * 1000;
+/** After a failed rebuild, how long the previous list is used before the next try. */
+const RETRY_MS = 30_000;
 const PAGE_SIZE = 100;
 const ENRICH_CONCURRENCY = 16;
 
 let entries: AgentIndexEntry[] | null = null;
-let builtAt = 0;
+let nextBuildAt = 0;
 let building: Promise<AgentIndexEntry[]> | null = null;
 
 async function enrich(b: AgentBindingData): Promise<AgentIndexEntry> {
@@ -55,6 +59,8 @@ async function rebuild(): Promise<AgentIndexEntry[]> {
             sort: "asc",
         });
         all.push(...res.bindings);
+        // The names come from the traits. What this does not get, enrich() reads token by token.
+        await warmTokenData(res.bindings.map((b) => Number(b.tokenId))).catch(() => {});
         if (!res.hasMore || res.bindings.length === 0) break;
         cursor = BigInt(res.bindings[res.bindings.length - 1].agentId);
     }
@@ -75,17 +81,22 @@ async function rebuild(): Promise<AgentIndexEntry[]> {
     );
 
     entries = out;
-    builtAt = Date.now();
+    nextBuildAt = Date.now() + REBUILD_TTL_MS;
     return out;
 }
 
 export async function getAgentIndex(): Promise<AgentIndexEntry[]> {
-    if (entries && Date.now() - builtAt < REBUILD_TTL_MS) return entries;
-    if (!building) {
-        building = rebuild().finally(() => {
+    if (entries && Date.now() < nextBuildAt) return entries;
+    building ??= rebuild()
+        .catch((err: unknown) => {
+            if (!entries) throw err;
+            nextBuildAt = Date.now() + RETRY_MS;
+            console.error("[ERROR] agent search index:", err);
+            return entries;
+        })
+        .finally(() => {
             building = null;
         });
-    }
     return building;
 }
 

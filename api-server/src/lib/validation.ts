@@ -1,9 +1,13 @@
 export function parseTokenId(idParam: string): { tokenId: number } | { error: string } {
-    const parsed = Number(idParam);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed >= 10_000) {
+    // Digits only: Number() would also read "" as 0 and accept 1e3, 0x10 and 5.0.
+    if (!/^\d{1,4}$/.test(idParam)) {
         return { error: `Invalid token ID: "${idParam}". Must be an integer 0-9999.` };
     }
-    return { tokenId: parsed };
+    return { tokenId: Number(idParam) };
+}
+
+export function isAddress(value: string): boolean {
+    return /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
 /**

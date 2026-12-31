@@ -8,8 +8,7 @@ export const errorHandler: ErrorHandler = (err, c) => {
     if (
         message.includes("TokenDataNotSet") ||
         message.includes("TokenNotTransformed") ||
-        message.includes("not a zombie") ||
-        message.includes("revert")
+        message.includes("not a zombie")
     ) {
         return c.json({ error: "Token not found or data not set" }, 404);
     }
@@ -19,8 +18,9 @@ export const errorHandler: ErrorHandler = (err, c) => {
         return c.json({ error: "Not found" }, 404);
     }
 
+    // What the indexer said is in the log above; the caller only needs to know it is not their request.
     if (message.startsWith("Ponder API")) {
-        return c.json({ error: message }, 502);
+        return c.json({ error: "Indexer unavailable" }, 502);
     }
 
     return c.json({ error: "Internal server error" }, 500);

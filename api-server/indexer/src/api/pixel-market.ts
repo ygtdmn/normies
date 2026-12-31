@@ -2,7 +2,7 @@ import { db } from "ponder:api";
 import schema from "ponder:schema";
 import { Hono } from "hono";
 import { ownKey, queryInt } from "./query.js";
-import { eq, desc, asc, and, or, gt, lt, lte, count, inArray, ne, sql } from "ponder";
+import { eq, desc, asc, and, or, gt, gte, lt, lte, count, inArray, ne, sql } from "ponder";
 
 // ──────────────────────────────────────────────
 //  Pixel Market read API: ledger balances, listings, fills, stats, sinks.
@@ -89,15 +89,22 @@ app.get("/pixels/balance/:address", async (c) => {
 
 /**
  * Holders of #PIXEL, largest first, counting every pixel a wallet controls: its wallet balance, pixels in its open
- * listings (the market's escrow is credited back to each seller as `listed`, and the market contract itself is left
- * out) and pixels on the Normies it owns (`attached`). `balance` is `wallet + listed + attached`, so the shares add up
- * to every #PIXEL in wallets and on living Normies.
+ * listings (`listed`), pixels on the Normies it owns (`attached`) and those Normies' Arena balances (`arena`).
+ * `balance` is `wallet + listed + attached + arena`. The market and the Arena storage hold their pixels for these
+ * wallets, so neither contract is a holder itself; the Arena's prize pools and the balances of burned Normies are
+ * nobody's yet and count for no wallet.
  */
 const ZERO = "0x0000000000000000000000000000000000000000";
-const MARKET = (process.env.PONDER_MARKET_ADDRESS ?? "").toLowerCase();
+const ESCROWS = new Set(
+  [process.env.PONDER_MARKET_ADDRESS, process.env.PONDER_ARENA_V3_STORAGE_ADDRESS, process.env.PONDER_ARENA_V2_STORAGE_ADDRESS]
+    .filter((address) => address !== undefined)
+    .map((address) => address.toLowerCase()),
+);
+/** arena_normie.state of a burned Normie taken out by clear: its balance waits for rescue. */
+const ARENA_STATE_CLEARED = 3;
 
 async function rankedHolders() {
-  const [wallets, listings, onNormies] = await Promise.all([
+  const [wallets, listings, onNormies, inArena] = await Promise.all([
     db
       .select()
       .from(schema.pixelBalance)
@@ -120,20 +127,35 @@ async function rankedHolders() {
       .innerJoin(schema.normieOwner, eq(schema.normieOwner.tokenId, schema.canvasTokenState.tokenId))
       .where(and(gt(schema.canvasTokenState.actionPoints, 0n), ne(schema.normieOwner.owner, ZERO)))
       .groupBy(schema.normieOwner.owner),
+    db
+      .select({ owner: schema.normieOwner.owner, balance: sql<string>`sum(${schema.arenaNormie.balance})` })
+      .from(schema.arenaNormie)
+      .innerJoin(schema.normieOwner, eq(schema.normieOwner.tokenId, schema.arenaNormie.tokenId))
+      .where(
+        and(
+          gt(schema.arenaNormie.balance, 0n),
+          ne(schema.arenaNormie.state, ARENA_STATE_CLEARED),
+          ne(schema.normieOwner.owner, ZERO),
+        ),
+      )
+      .groupBy(schema.normieOwner.owner),
   ]);
 
-  const byAddress = new Map<string, { wallet: bigint; listed: bigint; attached: bigint; updatedBlock: bigint }>();
+  const byAddress = new Map<
+    string,
+    { wallet: bigint; listed: bigint; attached: bigint; arena: bigint; updatedBlock: bigint }
+  >();
   const entry = (address: string) => {
     const key = address.toLowerCase();
     let row = byAddress.get(key);
     if (!row) {
-      row = { wallet: 0n, listed: 0n, attached: 0n, updatedBlock: 0n };
+      row = { wallet: 0n, listed: 0n, attached: 0n, arena: 0n, updatedBlock: 0n };
       byAddress.set(key, row);
     }
     return row;
   };
   for (const w of wallets) {
-    if (w.address.toLowerCase() === MARKET) continue;
+    if (ESCROWS.has(w.address.toLowerCase())) continue;
     const row = entry(w.address);
     row.wallet += w.balance;
     if (w.updatedBlock > row.updatedBlock) row.updatedBlock = w.updatedBlock;
@@ -147,14 +169,18 @@ async function rankedHolders() {
   for (const n of onNormies) {
     entry(n.owner).attached += BigInt(n.attached ?? 0);
   }
+  for (const n of inArena) {
+    entry(n.owner).arena += BigInt(n.balance ?? 0);
+  }
 
   return [...byAddress.entries()]
     .map(([address, r]) => ({
       address,
-      balance: r.wallet + r.listed + r.attached,
+      balance: r.wallet + r.listed + r.attached + r.arena,
       wallet: r.wallet,
       listed: r.listed,
       attached: r.attached,
+      arena: r.arena,
       updatedBlock: r.updatedBlock,
     }))
     .filter((r) => r.balance > 0n)
@@ -168,12 +194,12 @@ app.get("/pixels/holders", async (c) => {
   return c.json({ holders: page.map(serializeBigints), hasMore: ranked.length > offset + limit });
 });
 
-// One wallet, counted the way /pixels/holders counts it: wallet + listed + pixels on the Normies it owns.
+// One wallet, counted the way /pixels/holders counts it.
 app.get("/pixels/holders/:address", async (c) => {
   const address = c.req.param("address").toLowerCase() as `0x${string}`;
   if (!isAddress(address)) return c.json({ error: "Invalid Ethereum address" }, 400);
 
-  const [[wallet], [listed], [onNormies]] = await Promise.all([
+  const [[wallet], [listed], [onNormies], [inArena]] = await Promise.all([
     db.select().from(schema.pixelBalance).where(eq(schema.pixelBalance.address, address)).limit(1),
     db
       .select({ listed: sql<string>`coalesce(sum(${schema.marketListing.remaining}), 0)` })
@@ -193,17 +219,24 @@ app.get("/pixels/holders/:address", async (c) => {
       .from(schema.canvasTokenState)
       .innerJoin(schema.normieOwner, eq(schema.normieOwner.tokenId, schema.canvasTokenState.tokenId))
       .where(and(eq(schema.normieOwner.owner, address), gt(schema.canvasTokenState.actionPoints, 0n))),
+    db
+      .select({ balance: sql<string>`coalesce(sum(${schema.arenaNormie.balance}), 0)` })
+      .from(schema.arenaNormie)
+      .innerJoin(schema.normieOwner, eq(schema.normieOwner.tokenId, schema.arenaNormie.tokenId))
+      .where(and(eq(schema.normieOwner.owner, address), ne(schema.arenaNormie.state, ARENA_STATE_CLEARED))),
   ]);
 
-  const w = address === MARKET ? 0n : (wallet?.balance ?? 0n);
+  const w = ESCROWS.has(address) ? 0n : (wallet?.balance ?? 0n);
   const l = BigInt(listed?.listed ?? 0);
   const a = BigInt(onNormies?.attached ?? 0);
+  const arena = BigInt(inArena?.balance ?? 0);
   return c.json({
     address,
-    balance: (w + l + a).toString(),
+    balance: (w + l + a + arena).toString(),
     wallet: w.toString(),
     listed: l.toString(),
     attached: a.toString(),
+    arena: arena.toString(),
     normiesWithPixels: Number(onNormies?.normies ?? 0),
   });
 });
@@ -232,7 +265,7 @@ app.post("/pixels/token/batch", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { tokenIds?: unknown };
   const ids: bigint[] = [];
   if (Array.isArray(body.tokenIds)) {
-    for (const value of body.tokenIds.slice(0, 1000)) {
+    for (const value of body.tokenIds) {
       const parsed = parseBigint(String(value));
       if (parsed !== undefined) ids.push(parsed);
     }
@@ -286,7 +319,7 @@ app.get("/pixels/supply", async (c) => {
     .from(schema.pixelSupply)
     .where(eq(schema.pixelSupply.id, GLOBAL_ID))
     .limit(1);
-  // Same holders as /pixels/holders: wallets, listings and the Normies each wallet owns; the market contract is not one.
+  // Same holders as /pixels/holders.
   const holders = await rankedHolders();
   return c.json({
     totalWallet: (supply?.totalWallet ?? 0n).toString(),
@@ -513,7 +546,8 @@ app.get("/market/candles", async (c) => {
   const interval = INTERVALS[intervalKey];
   const limit = queryInt(c.req.query("limit"), 168, 1, 1000);
   const now = Math.floor(Date.now() / 1000);
-  const since = BigInt(now - interval * limit);
+  // From the start of a bucket, so the oldest candle holds all of its fills.
+  const since = BigInt((Math.floor(now / interval) - limit + 1) * interval);
 
   const rows = await db
     .select({
@@ -525,7 +559,7 @@ app.get("/market/candles", async (c) => {
       logIndex: schema.marketFill.logIndex,
     })
     .from(schema.marketFill)
-    .where(gt(schema.marketFill.timestamp, since))
+    .where(gte(schema.marketFill.timestamp, since))
     .orderBy(asc(schema.marketFill.timestamp), asc(schema.marketFill.blockNumber), asc(schema.marketFill.logIndex));
 
   type Candle = { time: number; open: bigint; high: bigint; low: bigint; close: bigint; volumeWei: bigint; pixels: number; fills: number };
@@ -572,10 +606,11 @@ app.get("/canvas/sinks", async (c) => {
   if (tokenId !== undefined) conditions.push(eq(schema.canvasSinkEvent.tokenId, tokenId));
   if (kind === "enlarge" || kind === "clearBase") conditions.push(eq(schema.canvasSinkEvent.kind, kind));
 
+  const newest = [desc(schema.canvasSinkEvent.blockNumber), desc(schema.canvasSinkEvent.id)];
   const query = db.select().from(schema.canvasSinkEvent);
   const rows = conditions.length > 0
-    ? await query.where(and(...conditions)).orderBy(desc(schema.canvasSinkEvent.blockNumber)).limit(limit + 1).offset(offset)
-    : await query.orderBy(desc(schema.canvasSinkEvent.blockNumber)).limit(limit + 1).offset(offset);
+    ? await query.where(and(...conditions)).orderBy(...newest).limit(limit + 1).offset(offset)
+    : await query.orderBy(...newest).limit(limit + 1).offset(offset);
   const page = rows.slice(0, limit);
   return c.json({ events: page.map(serializeBigints), hasMore: rows.length > limit });
 });

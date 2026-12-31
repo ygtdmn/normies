@@ -1,17 +1,20 @@
 import { hexToBytes } from "viem";
 import { countPixels } from "../lib/traits.js";
-import { composite, emptyBitmap, fitToGrid } from "../lib/bitmap.js";
+import { composite, emptyBitmap, fitToGrid, gridSizeFromLength } from "../lib/bitmap.js";
 import type { MetadataAttribute } from "../lib/metadata.js";
 import { ZOMBIE_ENABLED } from "../config.js";
-import { getCanvasInfo, getTransformData } from "./canvas-data.js";
-import { getImageData } from "./token-data.js";
+import { getCanvasInfo, getTransformData, warmCanvasInfo } from "./canvas-data.js";
+import { publicClient } from "./chain.js";
+import { getImageData, warmTokenData } from "./token-data.js";
 import {
     getIndexedZombieConversions,
     getIndexedZombieConversionsForToken,
     getIndexedZombieConversionsForWallet,
     getIndexedZombieState,
+    getIndexedZombieStateBatch,
     getIndexedZombieStatus,
     type IndexedZombieConversion,
+    type IndexedZombieState,
     type IndexedZombieStatus,
 } from "./ponder-data.js";
 import { zombieBitmapCache, zombieInfoCache, type ZombieInfo } from "./cache.js";
@@ -22,7 +25,10 @@ export async function getZombieInfo(tokenId: number): Promise<ZombieInfo> {
     const cached = zombieInfoCache.get(tokenId);
     if (cached) return cached;
 
-    const state = await getIndexedZombieState(tokenId);
+    return hydrateZombieCaches(tokenId, await getIndexedZombieState(tokenId));
+}
+
+function hydrateZombieCaches(tokenId: number, state: IndexedZombieState): ZombieInfo {
     const info: ZombieInfo = {
         tokenId: state.tokenId,
         isZombie: state.isZombie,
@@ -40,6 +46,16 @@ export async function getZombieInfo(tokenId: number): Promise<ZombieInfo> {
     return info;
 }
 
+/** Reads the Zombie state that is not cached yet in one request, for whoever is about to need many tokens. */
+async function warmZombieInfo(tokenIds: number[]): Promise<void> {
+    if (!ZOMBIE_ENABLED) return;
+    const missing = tokenIds.filter((tokenId) => !zombieInfoCache.has(tokenId));
+    if (missing.length === 0) return;
+    for (const state of Object.values(await getIndexedZombieStateBatch(missing))) {
+        hydrateZombieCaches(Number(state.tokenId), state);
+    }
+}
+
 export async function getZombieBitmap(tokenId: number): Promise<Uint8Array> {
     const cached = zombieBitmapCache.get(tokenId);
     if (cached) return cached;
@@ -53,10 +69,17 @@ export async function getZombieBitmap(tokenId: number): Promise<Uint8Array> {
     return bytes;
 }
 
-export async function getActiveBaseImageData(tokenId: number): Promise<Uint8Array> {
+/** The token's own art, whatever the Canvas does with it: the zombie bitmap, or the original. */
+async function getBaseArt(tokenId: number): Promise<Uint8Array> {
     const info = await getZombieInfo(tokenId);
     if (info.isZombie) return getZombieBitmap(tokenId);
     return getImageData(tokenId);
+}
+
+/** The art the overlay is drawn on: nothing at all on a blank canvas, like the renderer. */
+export async function getActiveBaseImageData(tokenId: number): Promise<Uint8Array> {
+    const canvasInfo = await getCanvasInfo(tokenId);
+    return canvasInfo.baseCleared ? emptyBitmap(canvasInfo.gridSize) : getBaseArt(tokenId);
 }
 
 /**
@@ -68,13 +91,29 @@ export async function getActiveBaseImageData(tokenId: number): Promise<Uint8Arra
  * one recorded before conversion is a diff from the original art. History
  * endpoints need this per-version base to reconstruct each version faithfully —
  * compositing every version onto the original art corrupts zombie-era edits.
+ *
+ * `txHash` (the version's transaction) settles the order when both are in one block.
  */
-export async function getBaseImageDataAtBlock(tokenId: number, blockNumber: bigint): Promise<Uint8Array> {
+export async function getBaseImageDataAtBlock(tokenId: number, blockNumber: bigint, txHash: string): Promise<Uint8Array> {
     const info = await getZombieInfo(tokenId);
-    if (info.isZombie && info.blockNumber !== null && blockNumber >= BigInt(info.blockNumber)) {
-        return getZombieBitmap(tokenId);
+    if (!info.isZombie || info.blockNumber === null) return getImageData(tokenId);
+    const convertedAt = BigInt(info.blockNumber);
+    const before =
+        blockNumber < convertedAt ||
+        (blockNumber === convertedAt && info.txHash !== null && (await ranBefore(txHash as `0x${string}`, info.txHash)));
+    return before ? getImageData(tokenId) : getZombieBitmap(tokenId);
+}
+
+/** Whether transaction `a` came before `b` in the block they share. False when the chain cannot be asked. */
+async function ranBefore(a: `0x${string}`, b: `0x${string}`): Promise<boolean> {
+    if (a === b) return false;
+    try {
+        const [first, second] = await Promise.all([a, b].map((hash) => publicClient.getTransactionReceipt({ hash })));
+        return first.transactionIndex < second.transactionIndex;
+    } catch (err) {
+        console.error(`[ERROR] order of ${a} and ${b}:`, err);
+        return false;
     }
-    return getImageData(tokenId);
 }
 
 /**
@@ -83,17 +122,22 @@ export async function getBaseImageDataAtBlock(tokenId: number, blockNumber: bigi
  * with the overlay XOR'd on top when one is stored.
  */
 export async function getActiveImageData(tokenId: number): Promise<Uint8Array> {
-    const [rawBase, canvasInfo] = await Promise.all([
-        getActiveBaseImageData(tokenId),
-        getCanvasInfo(tokenId),
-    ]);
+    const [rawBase] = await Promise.all([getBaseArt(tokenId), getCanvasInfo(tokenId)]);
+    // Asked again now that the base is here: the grid size then belongs to the overlay read below, also when the
+    // canvas was enlarged while the base was on its way.
+    const canvasInfo = await getCanvasInfo(tokenId);
     const base = canvasInfo.baseCleared
         ? emptyBitmap(canvasInfo.gridSize)
         : fitToGrid(rawBase, canvasInfo.gridSize);
     if (!canvasInfo.hasOverlay) return base;
 
     const transform = await getTransformData(tokenId);
-    return composite(base, transform);
+    return composite(fitToGrid(base, gridSizeFromLength(transform.length)), transform);
+}
+
+/** Has the caches ready for getActiveImageData on all of these tokens: three requests, not three per token. */
+export async function warmActiveImageData(tokenIds: number[]): Promise<void> {
+    await Promise.all([warmZombieInfo(tokenIds), warmCanvasInfo(tokenIds), warmTokenData(tokenIds)]);
 }
 
 export async function getZombieAttributes(tokenId: number): Promise<MetadataAttribute[]> {

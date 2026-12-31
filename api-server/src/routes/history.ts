@@ -1,9 +1,9 @@
 import { Hono } from "hono";
 import { hexToBytes } from "viem";
-import { parseTokenId, queryInt } from "../lib/validation.js";
+import { isAddress, parseTokenId, queryInt } from "../lib/validation.js";
 import { imageDataToPixelString } from "../lib/pixels.js";
 import { renderSvg } from "../lib/svg.js";
-import { svgToPng } from "../lib/png.js";
+import { renderPng } from "../lib/png.js";
 import { countPixels } from "../lib/traits.js";
 import { composite, emptyBitmap, fitToGrid } from "../lib/bitmap.js";
 import { getImageData } from "../services/token-data.js";
@@ -56,7 +56,7 @@ async function compositeVersion(tokenId: number, transform: TransformData): Prom
     const gridSize = transform.gridSize ?? 40;
     const block = BigInt(transform.blockNumber);
     const [rawBase, clearedAt] = await Promise.all([
-        getBaseImageDataAtBlock(tokenId, block),
+        getBaseImageDataAtBlock(tokenId, block, transform.txHash),
         getBaseClearedBlock(tokenId),
     ]);
     const base = clearedAt !== null && block >= clearedAt ? emptyBitmap(gridSize) : fitToGrid(rawBase, gridSize);
@@ -122,8 +122,10 @@ history.get("/burns/:commitId", async (c) => {
 });
 
 history.get("/burns/address/:address", async (c) => {
+    const address = c.req.param("address");
+    if (!isAddress(address)) return c.json({ error: "Invalid Ethereum address" }, 400);
     const { limit, offset } = parsePagination(c);
-    const burns = await getBurnsForAddress(c.req.param("address"), limit, offset);
+    const burns = await getBurnsForAddress(address, limit, offset);
     return c.json(burns);
 });
 
@@ -171,8 +173,7 @@ history.get("/burned/:tokenId/image.png", async (c) => {
     const result = parseTokenId(c.req.param("tokenId"));
     if ("error" in result) return c.json({ error: result.error }, 400);
     const imageData = await getImageData(result.tokenId);
-    const svg = renderSvg(imageData);
-    const png = svgToPng(svg);
+    const png = renderPng(imageData);
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 
@@ -237,10 +238,17 @@ history.get("/normie/:id/versions", async (c) => {
     return c.json(versions);
 });
 
+const INVALID_VERSION = "Invalid version. Must be a whole number, 0 for the first one.";
+
+function parseVersion(raw: string): number | null {
+    return /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+}
+
 history.get("/normie/:id/version/:version/pixels", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
@@ -254,7 +262,8 @@ history.get("/normie/:id/version/:version/pixels", async (c) => {
 history.get("/normie/:id/version/:version/image.svg", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
@@ -268,15 +277,15 @@ history.get("/normie/:id/version/:version/image.svg", async (c) => {
 history.get("/normie/:id/version/:version/image.png", async (c) => {
     const result = parseTokenId(c.req.param("id"));
     if ("error" in result) return c.json({ error: result.error }, 400);
-    const version = Number(c.req.param("version"));
+    const version = parseVersion(c.req.param("version"));
+    if (version === null) return c.json({ error: INVALID_VERSION }, 400);
 
     const transform = await getTransformVersion(result.tokenId, version);
     if (!transform.transformBitmap && !transform.cleared) {
         return c.json({ error: "Transform bitmap not available for this version" }, 404);
     }
 
-    const svg = renderSvg(await compositeVersion(result.tokenId, transform));
-    const png = svgToPng(svg);
+    const png = renderPng(await compositeVersion(result.tokenId, transform));
     return new Response(png, { status: 200, headers: { "Content-Type": "image/png" } });
 });
 

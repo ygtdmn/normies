@@ -1,8 +1,10 @@
+import "./helpers/env.js";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
-import { cacheHeaders } from "../src/middleware/cache-headers.js";
+import { cacheHeaders, errorsNoStore } from "../src/middleware/cache-headers.js";
 
 const app = new Hono();
+app.use("*", errorsNoStore);
 app.use("/history/*", cacheHeaders);
 app.get("/history/fail/:status", (c) => c.text("no", Number(c.req.param("status")) as 404));
 app.get("/history/throw", () => {
@@ -42,6 +44,8 @@ describe("cache headers for errors", () => {
         for (const status of [404, 410]) {
             expect(await cacheControl(`/history/fail/${status}`)).toBe("public, max-age=30, s-maxage=30");
         }
+        // No such route: nothing says how long that stays true.
+        expect(await cacheControl("/nowhere")).toBe("no-store");
     });
 });
 

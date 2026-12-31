@@ -2,7 +2,6 @@
 pragma solidity 0.8.33;
 
 import { ArenaTestBase } from "./ArenaTestBase.sol";
-import { NormiesArenaStorage } from "../../src/NormiesArenaStorage.sol";
 import { NormiesArenaMigrator } from "../../src/arena/NormiesArenaMigrator.sol";
 import { LegacyNormiesArenaStorage } from "./legacy/LegacyNormiesArenaStorage.sol";
 import { LegacyNormiesArena } from "./legacy/LegacyNormiesArena.sol";

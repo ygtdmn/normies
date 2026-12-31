@@ -18,7 +18,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MONO=$(cd "$ROOT/.." && pwd)
-SITE="$MONO/serc-normies-yeni-site/normies-site"
+SITE="$MONO/normies-site"
 API="$ROOT/api-server"
 INDEXER="$API/indexer"
 STATE=${STATE_DIR:-$HOME/.cache/normies-local-stack}
@@ -51,9 +51,18 @@ fund() { cast rpc anvil_setBalance "$1" 0x3635C9ADC5DEA00000 --rpc-url $RPC > /d
 listener() { ss -ltnp | grep ":$1 " | grep -oE "pid=[0-9]+" | head -1 | cut -d= -f2 || true; }
 stop_port() { local pid; pid=$(listener "$1"); [ -n "$pid" ] && kill "$pid" && sleep 1 || true; }
 
+need_site() { [ -d "$SITE" ] || { echo "no site at $SITE" >&2; exit 1; }; }
+
 down() {
-  for p in 3000 3001 42069 8545; do stop_port $p; done
-  pkill -x anvil 2>/dev/null || true
+  for p in 3000 3001 42069; do stop_port $p; done
+  # Only the anvil on this port: another fork (an Arena rehearsal on :8645, say) keeps running.
+  local pid; pid=$(listener 8545)
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    # A busy anvil can ignore SIGTERM; give it a few seconds, then kill it.
+    for _ in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
   echo "stack stopped"
 }
 
@@ -80,7 +89,8 @@ start_anvil() {
   : "${FORK_RPC:?set FORK_RPC to a mainnet RPC URL}"
   if [ -n "${FRESH_FORK:-}" ] || [ ! -f "$STATE/fork-block" ]; then
     # A little behind the tip, so the block is final and the same for everyone who reuses it.
-    echo $(( $(cast block-number --rpc-url "$FORK_RPC") - 20 )) > "$STATE/fork-block"
+    local head; head=$(cast block-number --rpc-url "$FORK_RPC")
+    echo $((head - 20)) > "$STATE/fork-block"
   fi
   FORK_BLOCK=$(cat "$STATE/fork-block")
   (cd "$STATE" && nohup anvil --fork-url "$FORK_RPC" --fork-block-number "$FORK_BLOCK" --chain-id 31337 --auto-impersonate --port 8545 --block-time $BLOCK_TIME --max-persisted-states 1024 --no-rate-limit > anvil.log 2>&1 &)
@@ -131,11 +141,19 @@ deploy() {
   }
   # Balance candidates are safe after V1 is paused. Delegations remain mutable on V1,
   # so their script always scans the full ID range at its snapshot block.
+  # Pages of 10,000 blocks, both ends counted: anvil passes the pre-fork range on to FORK_RPC, which refuses more.
   ids_from_logs() { # <event signature> <topic index>
-    cast logs --from-block $CANVAS_V1_DEPLOY_BLOCK --to-block latest --address $CANVAS_V1 "$1" --rpc-url $RPC --json \
-      | node -e "const l=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log([...new Set(l.map(x=>BigInt(x.topics[$2]).toString()))].join(','))"
+    local head from to page pages=""
+    head=$(cast block-number --rpc-url $RPC) || return 1
+    for ((from = CANVAS_V1_DEPLOY_BLOCK; from <= head; from += 10000)); do
+      to=$((from + 9999 < head ? from + 9999 : head))
+      page=$(cast logs --from-block $from --to-block $to --address $CANVAS_V1 "$1" --rpc-url $RPC --json) \
+        || { echo "eth_getLogs failed for blocks $from to $to" >&2; return 1; }
+      pages+=$page$'\n'
+    done
+    node -e "const l=require('fs').readFileSync(0,'utf8').trim().split('\n').flatMap(p=>JSON.parse(p));console.log([...new Set(l.map(x=>BigInt(x.topics[$2]).toString()))].join(','))" <<< "$pages"
   }
-  AP_IDS=$(ids_from_logs "BurnRevealed(uint256,address,uint256,uint256,bool)" 3)
+  AP_IDS=$(ids_from_logs "BurnRevealed(uint256,address,uint256,uint256,bool)" 3) || { echo "could not read the BurnRevealed ids" >&2; exit 1; }
   migrate_script MigrateLegacy.s.sol "$STORAGE_V2" "migrationFinalized()(bool)" CANVAS_STORAGE_V2_ADDRESS=$STORAGE_V2 TOKEN_IDS="$AP_IDS"
   # Delegations: the TypeScript migration reads V1's DelegateSet events and seals the copy in one transaction.
   (cd "$ROOT/api-server" && env RPC_URL=$RPC CHAIN_ID=31337 CANVAS_STORAGE_V2_ADDRESS=$STORAGE_V2 CANVAS_V1_DEPLOY_BLOCK=$CANVAS_V1_DEPLOY_BLOCK FROM=$ANVIL0 pnpm --silent cutover:delegations >> "$STATE/deploy.log" 2>&1) \
@@ -187,6 +205,7 @@ start_api() {
 }
 
 start_site() {
+  need_site
   . "$STATE/addresses.env"
   (cd "$SITE" && env NEXT_PUBLIC_CHAIN_ID=31337 NEXT_PUBLIC_RPC_URL=$RPC NEXT_PUBLIC_API_URL=http://localhost:3001 NEXT_PUBLIC_SITE_URL=http://localhost:3000 \
     NEXT_PUBLIC_CANVAS_V2_ADDRESS="$CANVAS_V2_ADDRESS" NEXT_PUBLIC_CANVAS_STORAGE_V2_ADDRESS="$CANVAS_STORAGE_V2_ADDRESS" \
@@ -199,6 +218,7 @@ banner() {
 }
 
 up() {
+  need_site
   mkdir -p "$STATE"
   down
   start_anvil
@@ -213,6 +233,7 @@ up() {
 # Contracts changed. Same chain, new addresses: nothing on the fork is refetched, and the indexer
 # rebuilds its tables out of the cache.
 redeploy() {
+  need_site
   cast block-number --rpc-url $RPC > /dev/null 2>&1 || { echo "anvil is not running; use 'up'" >&2; exit 1; }
   for p in 3000 3001 42069; do stop_port $p; done
   drop_app_schema

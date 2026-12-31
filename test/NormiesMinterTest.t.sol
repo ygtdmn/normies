@@ -1578,6 +1578,10 @@ contract NormiesMinterTest is Test {
 
 // ============ Section 20: Fork Test — Delegate.xyz v2 on Sepolia ============
 
+interface IDelegateRegistryWrite {
+    function delegateAll(address to, bytes32 rights, bool enable) external payable returns (bytes32);
+}
+
 contract NormiesMinterForkTest is Test {
     Normies normies;
     NormiesRenderer renderer;
@@ -1593,11 +1597,14 @@ contract NormiesMinterForkTest is Test {
     bytes8 constant DEFAULT_TRAITS = bytes8(uint64(0x000000000A0D000E));
     bytes32 constant TEST_REVEAL_HASH = keccak256("test-secret");
 
-    /// @dev Real Sepolia delegation: VAULT delegated to DELEGATE
     address constant VAULT = 0x7d761D8828baf244eAC723F82b2ECE15ef8AdC4f;
     address constant DELEGATE = 0x28996f7DECe7E058EBfC56dFa9371825fBfa515A;
 
     function setUp() public {
+        if (bytes(vm.envOr("API_KEY_ALCHEMY", string(""))).length == 0) {
+            vm.skip(true);
+            return;
+        }
         vm.createSelectFork("sepolia");
 
         signerAddr = vm.addr(SIGNER_PK);
@@ -1616,6 +1623,11 @@ contract NormiesMinterForkTest is Test {
         allowed[0] = true;
         normies.setMinterAddresses(minterAddrs, allowed);
         normiesStorage.setAuthorizedWriter(address(minter), true);
+
+        // The delegation is made here, on the real registry, so the test does not depend on what Sepolia holds today.
+        IDelegateRegistryWrite registry = IDelegateRegistryWrite(address(minter.DELEGATE_REGISTRY()));
+        vm.prank(VAULT);
+        registry.delegateAll(DELEGATE, "", true);
     }
 
     function _createTestBitmap() internal pure returns (bytes memory) {

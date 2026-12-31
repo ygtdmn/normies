@@ -1,10 +1,8 @@
+import "./helpers/env.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 
-// Config is evaluated at import time: point everything at fake hosts and enable
-// the Pixel Market stack before the routes load.
-process.env.PONDER_API_URL = "http://ponder.test";
-process.env.RPC_URL = "http://rpc.test";
+// Config is evaluated at import time: enable the Pixel Market stack before the routes load.
 process.env.LEDGER_ADDRESS = "0x0000000000000000000000000000000000000001";
 process.env.CANVAS_V2_ADDRESS = "0x0000000000000000000000000000000000000002";
 process.env.CANVAS_STORAGE_V2_ADDRESS = "0x0000000000000000000000000000000000000003";
@@ -76,12 +74,17 @@ async function buildApp() {
     return new Hono().route("/pixels", pixels).route("/market", market).route("/canvas", canvas).route("/arena", arena);
 }
 
+const json = async (res: Response) => (await res.json()) as Record<string, any>;
+
+// The first test waits for every route to load, which takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 describe("/pixels", () => {
     it("combines the wallet balance with the pixels on owned Normies", async () => {
         const app = await buildApp();
         const res = await app.request(`/pixels/balance/${HOLDER}`);
         expect(res.status).toBe(200);
-        const body = await res.json();
+        const body = await json(res);
         expect(body.balance).toBe("120");
         expect(body.attached).toBe("64");
         expect(body.locked).toBe("10");
@@ -97,7 +100,7 @@ describe("/pixels", () => {
 
     it("proxies the supply", async () => {
         const app = await buildApp();
-        const body = await (await app.request("/pixels/supply")).json();
+        const body = await json(await app.request("/pixels/supply"));
         expect(body.totalAttached).toBe("3000");
     });
 });
@@ -120,9 +123,9 @@ describe("/market", () => {
 
     it("serves a listing and the stats", async () => {
         const app = await buildApp();
-        const listing = await (await app.request("/market/listings/1")).json();
+        const listing = await json(await app.request("/market/listings/1"));
         expect(listing.seller).toBe(SELLER);
-        const stats = await (await app.request("/market/stats")).json();
+        const stats = await json(await app.request("/market/stats"));
         expect(stats.bestAskWei).toBe("1000000000000000");
     });
 });
@@ -130,7 +133,7 @@ describe("/market", () => {
 describe("/canvas/token/:id/pixels", () => {
     it("splits attached pixels into locked and free", async () => {
         const app = await buildApp();
-        const body = await (await app.request("/canvas/token/7/pixels")).json();
+        const body = await json(await app.request("/canvas/token/7/pixels"));
         expect(body).toMatchObject({ attached: 64, locked: 10, free: 54, gridSize: 60, level: 7, migrated: true });
     });
 });
@@ -138,17 +141,17 @@ describe("/canvas/token/:id/pixels", () => {
 describe("/arena", () => {
     it("proxies status, rounds, registered Normies and Normie state", async () => {
         const app = await buildApp();
-        expect((await (await app.request("/arena/status")).json()).normies.registered).toBe(12);
-        expect((await (await app.request("/arena/rounds/3")).json()).pool).toBe("250");
-        expect((await (await app.request("/arena/rounds/3/players")).json()).players[0].played).toBe(true);
-        expect((await (await app.request("/arena/rounds/2/winners")).json()).winners[0].payoutOrder).toBe(1);
-        expect((await (await app.request("/arena/rounds/2/refunds")).json()).refundees[0].refund).toBe("1");
-        expect((await (await app.request("/arena/registered")).json()).normies[0].state).toBe("active");
-        expect((await (await app.request("/arena/normie/7")).json()).inCurrentRound).toBe(true);
-        expect((await (await app.request("/arena/normie/7/rounds")).json()).rounds).toEqual([]);
-        expect((await (await app.request(`/arena/holder/${HOLDER.toUpperCase().replace("0X", "0x")}`)).json()).active).toBe(1);
-        expect((await (await app.request("/arena/skins/normie/7")).json()).count).toBe(1);
-        expect((await (await app.request("/arena/records?sort=wins")).json()).normies[0].wins).toBe(2);
+        expect((await json(await app.request("/arena/status"))).normies.registered).toBe(12);
+        expect((await json(await app.request("/arena/rounds/3"))).pool).toBe("250");
+        expect((await json(await app.request("/arena/rounds/3/players"))).players[0].played).toBe(true);
+        expect((await json(await app.request("/arena/rounds/2/winners"))).winners[0].payoutOrder).toBe(1);
+        expect((await json(await app.request("/arena/rounds/2/refunds"))).refundees[0].refund).toBe("1");
+        expect((await json(await app.request("/arena/registered"))).normies[0].state).toBe("active");
+        expect((await json(await app.request("/arena/normie/7"))).inCurrentRound).toBe(true);
+        expect((await json(await app.request("/arena/normie/7/rounds"))).rounds).toEqual([]);
+        expect((await json(await app.request(`/arena/holder/${HOLDER.toUpperCase().replace("0X", "0x")}`))).active).toBe(1);
+        expect((await json(await app.request("/arena/skins/normie/7"))).count).toBe(1);
+        expect((await json(await app.request("/arena/records?sort=wins"))).normies[0].wins).toBe(2);
     });
 
     it("forwards filters and paging to the indexer", async () => {
@@ -215,5 +218,23 @@ describe("/arena", () => {
         expect((await app.request("/arena/rounds/99/players")).status).toBe(404);
         expect((await app.request("/arena/rounds/99/winners")).status).toBe(404);
         expect((await app.request("/arena/rounds/99/refunds")).status).toBe(404);
+    });
+});
+
+describe("/rarity/holder/:name.eth", () => {
+    it("tells an unknown name from a lookup that failed", async () => {
+        const { rarity } = await import("../src/routes/rarity.js");
+        const { cacheHeaders, errorsNoStore } = await import("../src/middleware/cache-headers.js");
+        const app = new Hono().use("*", errorsNoStore).use("*", cacheHeaders).route("/rarity", rarity);
+
+        ponder["/ens/resolve/nobody.eth"] = { address: null, name: "nobody.eth" };
+        const unknown = await app.request("/rarity/holder/nobody.eth");
+        expect(unknown.status).toBe(404);
+        expect(unknown.headers.get("cache-control")).toBe("public, max-age=30, s-maxage=30");
+
+        // The name service answers with an error: nothing is known about the name, so nothing is cached.
+        const failed = await app.request("/rarity/holder/somebody.eth");
+        expect(failed.status).toBe(502);
+        expect(failed.headers.get("cache-control")).toBe("no-store");
     });
 });

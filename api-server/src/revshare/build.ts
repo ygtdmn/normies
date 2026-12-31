@@ -1,4 +1,4 @@
-import { type PublicClient, parseAbi } from "viem";
+import { type PublicClient, parseAbi, zeroHash } from "viem";
 import { REVSHARE_CONFIG, configHash, type RevshareConfig } from "./config.js";
 import { buildPayouts, scoreSample } from "./epoch.js";
 import { buildTree, type EpochLeaf } from "./merkle.js";
@@ -82,7 +82,8 @@ export async function exclusions(
 /**
  * Builds an epoch over [fromBlock, toBlock]. The amount defaults to what the pool held and had not yet promised at
  * toBlock, so money that arrives later belongs to the next epoch. `total` (the sum of the leaves) is what gets
- * posted; the difference is rounding dust that stays in the pool.
+ * posted; the difference is rounding dust that stays in the pool. When the amount is too small to pay anyone a wei,
+ * the epoch comes back with a total of 0 and no leaves: there is nothing to post.
  */
 export async function buildEpoch(
     client: PublicClient,
@@ -110,7 +111,7 @@ export async function buildEpoch(
     for (const block of picks) samples.push(scoreSample(await readState(client, addresses, block, config), excludedSet, config));
 
     const { payouts, total } = buildPayouts(samples, amount);
-    const { root, leaves } = buildTree(epochId, payouts);
+    const { root, leaves } = payouts.length > 0 ? buildTree(epochId, payouts) : { root: zeroHash, leaves: [] };
     return {
         epochId: epochId.toString(),
         fromBlock: fromBlock.toString(),
