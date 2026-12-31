@@ -9,6 +9,13 @@ import { INormiesZombie } from "../src/interfaces/INormiesZombie.sol";
 import { INormiesStorage } from "../src/interfaces/INormiesStorage.sol";
 import { INormiesRenderer } from "../src/interfaces/INormiesRenderer.sol";
 import { INormiesCanvasStorageV2 } from "../src/interfaces/INormiesCanvasStorageV2.sol";
+import { INormiesLegendaryCanvas } from "../src/interfaces/INormiesLegendaryCanvas.sol";
+import { NormiesLegendaryCanvas } from "../src/NormiesLegendaryCanvas.sol";
+import { DeployRendererV7 } from "../script/DeployRendererV7.s.sol";
+
+contract MockMetadataWrapper {
+    address public constant metadataContract = address(0x8048);
+}
 
 /// @notice V7 only changes the "Customized" trait: it follows the art, not whether an overlay is stored.
 contract NormiesRendererV7Test is PixelMarketBase {
@@ -166,6 +173,32 @@ contract NormiesRendererV7Test is PixelMarketBase {
         string memory b = _decodeTokenURI(renderer.tokenURI(1));
         assertEq(_extractSvg(a), _extractSvg(b));
         assertEq(bytes(a).length + 1, bytes(b).length); // "No" vs "Yes"
+    }
+
+    function testAnyArtistNameKeepsTheJsonValid() public {
+        _mintRealTo(user, 1);
+        NormiesLegendaryCanvas legendary = new NormiesLegendaryCanvas();
+        v7.setLegendaryCanvasContract(INormiesLegendaryCanvas(address(legendary)));
+        renderer.setLegendaryCanvasContract(INormiesLegendaryCanvas(address(legendary)));
+
+        // A plain name reads exactly as in V6.
+        legendary.setLegendaryCanvas(1, unicode"Mad Døg Jones");
+        assertEq(_json(1), _decodeTokenURI(renderer.tokenURI(1)));
+
+        string[4] memory names = ['Mad "Dog" Jones', '"', "back\\slash\\", "two\nlines\tand a tab"];
+        for (uint256 i; i < names.length; ++i) {
+            legendary.setLegendaryCanvas(1, names[i]);
+            string memory json = _json(1);
+            assertEq(vm.parseJsonString(json, ".attributes[9].trait_type"), "Legendary Canvas");
+            assertEq(vm.parseJsonString(json, ".attributes[9].value"), names[i]);
+        }
+    }
+
+    function testDeployScriptNoticesAMetadataWrapper() public {
+        DeployRendererV7 script = new DeployRendererV7();
+        assertEq(script.metadataContractOf(address(new MockMetadataWrapper())), address(0x8048));
+        assertEq(script.metadataContractOf(address(renderer)), address(0));
+        assertEq(script.metadataContractOf(address(v7)), address(0));
     }
 
     function testNormiesServesV7() public {
