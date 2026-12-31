@@ -42,12 +42,15 @@ contract NormiesAgentMetadata is IERC8048Metadata {
 
     error ZeroAddress();
     error InvalidApiBase();
+    error InvalidPersona(address persona);
     error InvalidTokenId(uint256 tokenId);
 
     constructor(address token_, INormiesPersonaIdentity persona_, string memory apiBase_) {
         if (token_ == address(0)) revert ZeroAddress();
         bytes memory base = bytes(apiBase_);
         if (base.length == 0 || base[base.length - 1] == "/") revert InvalidApiBase();
+        // There is no setter: a persona that cannot name Normie #0 is a wrong address, so the deploy fails here.
+        if (address(persona_) != address(0) && !_namesNormies(persona_)) revert InvalidPersona(address(persona_));
         token = token_;
         persona = persona_;
         apiBase = apiBase_;
@@ -62,7 +65,7 @@ contract NormiesAgentMetadata is IERC8048Metadata {
         if (tokenId > MAX_TOKEN_ID) return "";
         bytes32 k = keccak256(bytes(key));
         if (k == keccak256(bytes(KEY_CONTEXT))) return _context(tokenId);
-        if (k == keccak256(bytes(KEY_WEB))) return _endpoint(tokenId, "/agents/info/");
+        if (k == keccak256(bytes(KEY_WEB))) return _endpoint(tokenId, "/agents/persona-preview/");
         if (k == keccak256(bytes(KEY_A2A))) return _endpoint(tokenId, "/agents/agent-card/");
         return "";
     }
@@ -81,7 +84,7 @@ contract NormiesAgentMetadata is IERC8048Metadata {
             uint256 tokenId = tokenIds[i];
             if (tokenId > MAX_TOKEN_ID) revert InvalidTokenId(tokenId);
             emit MetadataSet(tokenId, KEY_CONTEXT, KEY_CONTEXT, _context(tokenId));
-            emit MetadataSet(tokenId, KEY_WEB, KEY_WEB, _endpoint(tokenId, "/agents/info/"));
+            emit MetadataSet(tokenId, KEY_WEB, KEY_WEB, _endpoint(tokenId, "/agents/persona-preview/"));
             emit MetadataSet(tokenId, KEY_A2A, KEY_A2A, _endpoint(tokenId, "/agents/agent-card/"));
         }
     }
@@ -94,7 +97,9 @@ contract NormiesAgentMetadata is IERC8048Metadata {
     //  Values
     // ──────────────────────────────────────────────
 
-    /// @dev The API's ERC-8004 services: web is /agents/info, A2A is the agent card.
+    /// @dev Both routes answer for every Normie, whether or not it is registered as an ERC-8004 agent. Web is the
+    ///      persona, not the ERC-8004 service /agents/info, which exists only for registered agents. A2A is the agent
+    ///      card.
     function _endpoint(uint256 tokenId, string memory path) internal view returns (bytes memory) {
         return abi.encodePacked(apiBase, path, tokenId.toString());
     }
@@ -145,6 +150,15 @@ contract NormiesAgentMetadata is IERC8048Metadata {
                 "\"}\n```\n"
             )
         );
+    }
+
+    function _namesNormies(INormiesPersonaIdentity persona_) internal view returns (bool) {
+        if (address(persona_).code.length == 0) return false;
+        try persona_.identityOf(0) returns (string memory name, string memory) {
+            return bytes(name).length != 0;
+        } catch {
+            return false;
+        }
     }
 
     function _identity(uint256 tokenId) internal view returns (bool, string memory, string memory) {

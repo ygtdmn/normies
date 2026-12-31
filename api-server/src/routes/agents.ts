@@ -465,21 +465,21 @@ agents.get("/count", async (c) => {
 // ──────────────────────────────────────────────────────────────────────
 // /agent-card/:tokenId — A2A (Agent2Agent) v0.3.x Agent Card JSON.
 // Linked from /metadata/:tokenId's `services` array so any 8004 indexer
-// can discover the A2A surface for this agent. The agent's persona snapshot
-// drives `name`, `description`, `iconUrl`, and a single conversational
-// `skill`. The protocol-binding URL points at our (forthcoming) A2A
-// endpoint — the surface advertises but is not yet implemented.
+// can discover the A2A surface for this agent. NormiesAgentMetadata names it
+// on chain for every Normie, so it answers for unregistered ones too. The
+// persona snapshot drives `name`, `description`, `iconUrl`, and a single
+// conversational `skill`. The protocol-binding URL points at our
+// (forthcoming) A2A endpoint — the surface advertises but is not yet
+// implemented.
 // ──────────────────────────────────────────────────────────────────────
 agents.get("/agent-card/:tokenId", async (c) => {
     const result = parseTokenId(c.req.param("tokenId"));
     if ("error" in result) return c.json({ error: result.error }, 400);
 
     const { body, status } = await cachedAgentResponse("agent-card", result.tokenId, async () => {
-        const row = await loadAgentRow(BigInt(result.tokenId));
-        if (!row) return null;
         const persona = await buildLivePersona(result.tokenId);
         const base = publicBase();
-        const tokenIdStr = row.tokenId.toString();
+        const tokenIdStr = result.tokenId.toString();
         const lowerType = persona.type.toLowerCase();
         return {
             body: {

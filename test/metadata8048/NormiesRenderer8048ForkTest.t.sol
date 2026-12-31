@@ -82,7 +82,7 @@ contract NormiesRenderer8048ForkTest is Test {
     }
 
     function test_fork_recordsForAZombieAndAPlainNormie() public view {
-        assertEq(string(metadata.metadata(1, "endpoint[web]")), "https://api.normies.art/agents/info/1");
+        assertEq(string(metadata.metadata(1, "endpoint[web]")), "https://api.normies.art/agents/persona-preview/1");
         assertEq(string(metadata.metadata(4652, "endpoint[a2a]")), "https://api.normies.art/agents/agent-card/4652");
         assertTrue(LibString.startsWith(string(metadata.metadata(0, "context")), "# Normie #0\n"));
     }

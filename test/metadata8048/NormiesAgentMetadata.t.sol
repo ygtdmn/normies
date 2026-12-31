@@ -58,10 +58,12 @@ contract NormiesAgentMetadataTest is Test {
 
     // ── endpoints ────────────────────────────────────────────────────
 
-    function test_endpointsMatchTheErc8004Services() public view {
-        assertEq(string(metadata.metadata(0, "endpoint[web]")), "https://api.normies.art/agents/info/0");
+    function test_endpointsAreRoutesThatAnswerForEveryNormie() public view {
+        assertEq(string(metadata.metadata(0, "endpoint[web]")), "https://api.normies.art/agents/persona-preview/0");
         assertEq(string(metadata.metadata(42, "endpoint[a2a]")), "https://api.normies.art/agents/agent-card/42");
-        assertEq(string(metadata.metadata(9999, "endpoint[web]")), "https://api.normies.art/agents/info/9999");
+        assertEq(
+            string(metadata.metadata(9999, "endpoint[web]")), "https://api.normies.art/agents/persona-preview/9999"
+        );
     }
 
     function test_unknownAndMiscasedKeysAreUnset() public view {
@@ -150,6 +152,20 @@ contract NormiesAgentMetadataTest is Test {
         new NormiesAgentMetadata(NORMIES, persona, "");
         vm.expectRevert(NormiesAgentMetadata.InvalidApiBase.selector);
         new NormiesAgentMetadata(NORMIES, persona, "https://api.normies.art/");
+    }
+
+    function test_constructorRefusesAPersonaThatNamesNobody() public {
+        address noCode = makeAddr("not deployed");
+        vm.expectRevert(abi.encodeWithSelector(NormiesAgentMetadata.InvalidPersona.selector, noCode));
+        new NormiesAgentMetadata(NORMIES, INormiesPersonaIdentity(noCode), API);
+
+        // A contract, but another one.
+        vm.expectRevert(abi.encodeWithSelector(NormiesAgentMetadata.InvalidPersona.selector, address(metadata)));
+        new NormiesAgentMetadata(NORMIES, INormiesPersonaIdentity(address(metadata)), API);
+
+        vm.mockCall(address(persona), abi.encodeCall(persona.identityOf, (0)), abi.encode("", "Cat"));
+        vm.expectRevert(abi.encodeWithSelector(NormiesAgentMetadata.InvalidPersona.selector, address(persona)));
+        new NormiesAgentMetadata(NORMIES, persona, API);
     }
 
     function testFuzz_valuesAreStableAndBounded(uint256 tokenId, string calldata key) public view {
