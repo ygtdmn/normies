@@ -16,6 +16,7 @@ src = "src"
 test = "test"
 fs_permissions = [
     { access = "read", path = "./test/fixtures" },
+    { access = "read", path = "./deploy/persona" },
 ]
 
 [profile.ci]
