@@ -8,7 +8,8 @@ import { imageDataToPixelString } from "../lib/pixels.js";
 import { decodeTraits, countPixels } from "../lib/traits.js";
 import { renderSvg } from "../lib/svg.js";
 import { renderPng } from "../lib/png.js";
-import { buildMetadata, buildMetadataFromAttributes } from "../lib/metadata.js";
+import { buildMetadata, buildMetadataFromAttributes, withMetadataContract } from "../lib/metadata.js";
+import { METADATA_CONTRACT_ADDRESS } from "../config.js";
 import { computePixelDiff } from "../lib/diff.js";
 import { getTokenOwner, isPonderNotFound, isPonderUnavailable } from "../services/ponder-data.js";
 import {
@@ -222,7 +223,7 @@ normie.get("/:id/metadata", async (c) => {
             metadataCanvasInfo,
             countPixels(imageData)
         );
-        return c.json(metadata);
+        return c.json(withMetadataContract(metadata, METADATA_CONTRACT_ADDRESS));
     }
 
     const { imageData: originalImageData, traitsHex } = await getTokenData(result.tokenId);
@@ -233,7 +234,7 @@ normie.get("/:id/metadata", async (c) => {
         traitsHex,
         { ...metadataCanvasInfo, originalPixelCount }
     );
-    return c.json(metadata);
+    return c.json(withMetadataContract(metadata, METADATA_CONTRACT_ADDRESS));
 });
 
 normie.get("/:id/legendary-canvas", async (c) => {

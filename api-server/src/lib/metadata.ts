@@ -93,3 +93,11 @@ export function buildMetadataFromAttributes(
         animation_url: `data:text/html;base64,${htmlBase64}`,
     };
 }
+
+/**
+ * Put ERC-8048's "metadata_contract" first, where NormiesRenderer8048 puts it in tokenURI. Clients read the agent
+ * profile keys from that contract, never from this JSON. No address: the metadata is returned as is.
+ */
+export function withMetadataContract(metadata: object, address: string | undefined): object {
+    return address ? { metadata_contract: address, ...metadata } : metadata;
+}
