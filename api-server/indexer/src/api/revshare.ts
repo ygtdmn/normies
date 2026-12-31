@@ -10,7 +10,6 @@ import { and, asc, between, count, desc, eq, gt, ne, sql } from "ponder";
 
 const app = new Hono();
 const GLOBAL_ID = "global";
-const DEFAULT_REVENUE_SHARE_BPS = 5000;
 /** arena_normie.state of a burned Normie taken out by clear: its balance waits for rescue and belongs to nobody. */
 const ARENA_STATE_CLEARED = 3;
 
@@ -38,13 +37,14 @@ function whole(value: unknown): string {
  * it picks toBlock, so each release lands in exactly one epoch. These are flows, not the posted amount: rounding dust
  * and swept or cancelled epochs carried from earlier ranges make up the rest of `amount`.
  */
-async function epochSources(fromBlock: bigint, toBlock: bigint, revenueShareBps: number) {
+async function epochSources(fromBlock: bigint, toBlock: bigint) {
   const [[fills], [releases]] = await Promise.all([
     db
       .select({
         fills: count(),
         volumeWei: sql<string>`coalesce(sum(${schema.marketFill.grossWei}), 0)`,
         feesWei: sql<string>`coalesce(sum(${schema.marketFill.feeWei}), 0)`,
+        toPoolWei: sql<string>`coalesce(sum(${schema.marketFill.revenueShareWei}), 0)`,
       })
       .from(schema.marketFill)
       .where(between(schema.marketFill.blockNumber, fromBlock, toBlock)),
@@ -57,14 +57,12 @@ async function epochSources(fromBlock: bigint, toBlock: bigint, revenueShareBps:
       .from(schema.revshareRelease)
       .where(between(schema.revshareRelease.blockNumber, fromBlock, toBlock)),
   ]);
-  const feesWei = BigInt(whole(fills?.feesWei));
   return {
     market: {
       fills: Number(fills?.fills ?? 0),
       volumeWei: whole(fills?.volumeWei),
-      feesWei: feesWei.toString(),
-      // Per fill the contract floors fee x revenueShareBps; summed first, this can differ by under one wei a fill.
-      toPoolWei: ((feesWei * BigInt(revenueShareBps)) / 10_000n).toString(),
+      feesWei: whole(fills?.feesWei),
+      toPoolWei: whole(fills?.toPoolWei),
     },
     royalties: {
       releases: Number(releases?.releases ?? 0),
@@ -75,12 +73,8 @@ async function epochSources(fromBlock: bigint, toBlock: bigint, revenueShareBps:
 }
 
 app.get("/revshare/epochs", async (c) => {
-  const [rows, [market]] = await Promise.all([
-    db.select().from(schema.revshareEpoch).orderBy(desc(schema.revshareEpoch.epochId)).limit(100),
-    db.select({ revenueShareBps: schema.marketStats.revenueShareBps }).from(schema.marketStats).where(eq(schema.marketStats.id, GLOBAL_ID)).limit(1),
-  ]);
-  const bps = market?.revenueShareBps ?? DEFAULT_REVENUE_SHARE_BPS;
-  const sources = await Promise.all(rows.map((row) => epochSources(row.fromBlock, row.toBlock, bps)));
+  const rows = await db.select().from(schema.revshareEpoch).orderBy(desc(schema.revshareEpoch.epochId)).limit(100);
+  const sources = await Promise.all(rows.map((row) => epochSources(row.fromBlock, row.toBlock)));
   return c.json({ epochs: rows.map((row, i) => ({ ...serializeBigints(row), sources: sources[i] })) });
 });
 
@@ -93,12 +87,7 @@ app.get("/revshare/epochs/:id", async (c) => {
   }
   const [row] = await db.select().from(schema.revshareEpoch).where(eq(schema.revshareEpoch.epochId, epochId)).limit(1);
   if (!row) return c.json({ error: "Epoch not found" }, 404);
-  const [market] = await db
-    .select({ revenueShareBps: schema.marketStats.revenueShareBps })
-    .from(schema.marketStats)
-    .where(eq(schema.marketStats.id, GLOBAL_ID))
-    .limit(1);
-  const sources = await epochSources(row.fromBlock, row.toBlock, market?.revenueShareBps ?? DEFAULT_REVENUE_SHARE_BPS);
+  const sources = await epochSources(row.fromBlock, row.toBlock);
   return c.json({ ...serializeBigints(row), sources });
 });
 
@@ -110,13 +99,8 @@ app.get("/revshare/sources", async (c) => {
   const raw = c.req.query("fromBlock") ?? "";
   if (!/^\d{1,18}$/.test(raw)) return c.json({ error: "Invalid fromBlock" }, 400);
   const fromBlock = BigInt(raw);
-  const [market] = await db
-    .select({ revenueShareBps: schema.marketStats.revenueShareBps })
-    .from(schema.marketStats)
-    .where(eq(schema.marketStats.id, GLOBAL_ID))
-    .limit(1);
   const toBlock = 2n ** 63n - 1n;
-  const sources = await epochSources(fromBlock, toBlock, market?.revenueShareBps ?? DEFAULT_REVENUE_SHARE_BPS);
+  const sources = await epochSources(fromBlock, toBlock);
   return c.json({ fromBlock: fromBlock.toString(), sources });
 });
 

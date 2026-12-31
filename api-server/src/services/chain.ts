@@ -18,4 +18,6 @@ const anvilFork = {
 export const publicClient: PublicClient = createPublicClient({
     chain: CHAIN_ID === 1 ? mainnet : CHAIN_ID === 31_337 ? anvilFork : sepolia,
     transport: transports.length > 1 ? fallback(transports) : transports[0],
+    // Contract reads and balances asked for at the same moment go to the node as one call.
+    batch: { multicall: true },
 });

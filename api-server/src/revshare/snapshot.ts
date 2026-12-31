@@ -1,4 +1,4 @@
-import { type PublicClient, parseAbi } from "viem";
+import { ContractFunctionExecutionError, ContractFunctionRevertedError, type PublicClient, parseAbi } from "viem";
 import { REVSHARE_CONFIG, type RevshareConfig } from "./config.js";
 import type { WalletState } from "./score.js";
 
@@ -63,6 +63,18 @@ async function chunkedMulticall<T>(
     return results.flat();
 }
 
+/**
+ * True when ownerOf itself reverted. viem reports a request the node refused (a timeout, a rate limit, a block it has
+ * no state for) as a failure of every call in the chunk, and that says nothing about who owns those Normies.
+ */
+function ownerOfReverted(error: unknown): boolean {
+    return (
+        error instanceof ContractFunctionExecutionError &&
+        error.functionName === "ownerOf" &&
+        error.cause instanceof ContractFunctionRevertedError
+    );
+}
+
 export async function readState(
     client: PublicClient,
     addresses: SnapshotAddresses,
@@ -72,7 +84,7 @@ export async function readState(
     const ids = Array.from({ length: TOTAL_TOKEN_IDS }, (_, i) => BigInt(i));
 
     // Burned ids revert on ownerOf, so failures are expected and simply mean "no such Normie at this block".
-    const owners = await chunkedMulticall<{ status: "success" | "failure"; result?: unknown }>(
+    const owners = await chunkedMulticall<{ status: "success" | "failure"; result?: unknown; error?: unknown }>(
         client,
         ids.map((id) => ({ address: addresses.normies, abi: normiesAbi, functionName: "ownerOf", args: [id] })),
         { blockNumber, allowFailure: true },
@@ -80,7 +92,9 @@ export async function readState(
     const live: { tokenId: number; owner: string }[] = [];
     owners.forEach((r, i) => {
         if (r.status === "success") live.push({ tokenId: i, owner: (r.result as string).toLowerCase() });
+        else if (!ownerOfReverted(r.error)) throw r.error;
     });
+    if (live.length === 0) throw new Error(`no Normie has an owner at block ${blockNumber}: this node does not have that block's state`);
 
     const attached = await chunkedMulticall<bigint>(
         client,

@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { EpochFile } from "../src/revshare/build.js";
-import { REVSHARE_CONFIG, configHash } from "../src/revshare/config.js";
+import { REVSHARE_CONFIG, configHash, isRulesHash, rulesDifferences } from "../src/revshare/config.js";
 import {
+    endAtOrAfter,
     epochEndBlock,
     epochMismatches,
+    fileProblems,
     postedMismatches,
     prePostProblems,
     requireIndependentVerifier,
     type PoolState,
 } from "../src/revshare/guards.js";
+import { buildTree } from "../src/revshare/merkle.js";
 
 const ROOT = "0x1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -35,6 +38,7 @@ const pool = (over: Partial<PoolState> = {}): PoolState => ({
     unallocated: 1000n,
     paused: false,
     unopened: null,
+    claimWindow: 365n * 86_400n,
     ...over,
 });
 
@@ -74,6 +78,55 @@ describe("epochMismatches", () => {
     });
 });
 
+describe("an epoch's leaves", () => {
+    const payouts = [1n, 2n, 3n].map((amount) => ({ account: `0x${amount.toString().repeat(40)}` as `0x${string}`, amount: amount * 100n }));
+    const file = epoch({ total: "600", ...buildTree(3n, payouts) });
+    const changed = (at: number, over: Partial<(typeof file.leaves)[number]>) =>
+        ({ ...file, leaves: file.leaves.map((leaf, i) => (i === at ? { ...leaf, ...over } : leaf)) });
+
+    it("are compared one by one with a rebuild", () => {
+        expect(epochMismatches(file, structuredClone(file))).toEqual([]);
+        expect(epochMismatches(changed(1, { amount: "201" }), file)).toEqual([
+            `leaf 1: 1 ${payouts[1].account} 201 vs 1 ${payouts[1].account} 200`,
+        ]);
+        expect(epochMismatches(changed(2, { proof: [] }), file)).toEqual(["leaf 2: the proofs differ"]);
+        expect(epochMismatches({ ...file, leaves: file.leaves.slice(1) }, file)).toEqual(["leaves: 2 vs 3"]);
+    });
+
+    it("have to give the file's own root and total", () => {
+        expect(fileProblems(file)).toEqual([]);
+        expect(fileProblems(changed(0, { proof: [] }))).toEqual(["leaf 0: the proofs differ"]);
+        const fields = fileProblems(changed(0, { amount: "1" })).map((m) => m.split(":")[0]);
+        expect(fields.slice(0, 2)).toEqual(["total", "root"]);
+    });
+});
+
+describe("the rules an epoch was scored with", () => {
+    // When this fails because the rules changed: add the hash below to PAST_RULES in config.ts, with the newest epoch
+    // posted under it, and put the new one here.
+    it("are the ones in config.ts", () => {
+        expect(configHash()).toBe("0x4c464f738cc29b350dbb4f99d2737be7e1e6ad778c433d48b996d26a77e622f3");
+        expect(isRulesHash(configHash(), 1n)).toBe(true);
+        expect(isRulesHash(configHash(), 99n)).toBe(true);
+        expect(rulesDifferences(structuredClone(REVSHARE_CONFIG))).toEqual([]);
+    });
+
+    it("may be earlier ones up to the last epoch that used them", () => {
+        const { arenaStorage: _, ...v4 } = { ...REVSHARE_CONFIG, version: 4 };
+        expect(isRulesHash(configHash(v4), 1n)).toBe(true);
+        expect(isRulesHash(configHash(v4), 2n)).toBe(false);
+    });
+
+    it("are nothing else, and the difference is named", () => {
+        const other = { ...REVSHARE_CONFIG, excluded: ["0xabc"], extra: 1 };
+        expect(isRulesHash(configHash(other), 1n)).toBe(false);
+        expect(rulesDifferences(other)).toEqual([
+            `excluded: file ["0xabc"], rules ${JSON.stringify(REVSHARE_CONFIG.excluded)}`,
+            "extra: file 1, rules undefined",
+        ]);
+    });
+});
+
 describe("prePostProblems", () => {
     it("refuses while the previous epoch has not opened, so a cancel can never strand an older range", () => {
         const problems = prePostProblems(epoch(), pool({ unopened: { id: 2n, claimableAt: 1_790_000_000n } }));
@@ -101,6 +154,16 @@ describe("prePostProblems", () => {
 
     it("refuses when the unreserved ETH has gone down since the build", () => {
         expect(prePostProblems(epoch(), pool({ unallocated: 989n }))[0]).toMatch(/pays 990 wei but the pool has only 989/);
+    });
+
+    it("refuses a claim window outside 30 days to 2 years, which the epoch would keep for good", () => {
+        const days = (n: bigint) => prePostProblems(epoch(), pool({ claimWindow: n * 86_400n }));
+        expect(days(30n)).toEqual([]);
+        expect(days(730n)).toEqual([]);
+        expect(days(29n)[0]).toMatch(/claim window is 2505600 seconds, outside 30 to 730 days/);
+        expect(days(731n)[0]).toMatch(/outside 30 to 730 days/);
+        // 365 days typed in milliseconds
+        expect(prePostProblems(epoch(), pool({ claimWindow: 31_536_000_000n }))).toHaveLength(1);
     });
 
     it("refuses a paused pool and leaves that add up to more than the amount", () => {
@@ -135,5 +198,17 @@ describe("epochEndBlock", () => {
 
     it("falls back to depth alone where the finalized tag is not served", () => {
         expect(epochEndBlock(10_000n, null, 64n)).toBe(9_936n);
+    });
+});
+
+describe("endAtOrAfter", () => {
+    it("waits until the epoch can end at the block it has to include", async () => {
+        const ends = [90n, 95n, 100n, 200n];
+        let waits = 0;
+        const end = async () => ends.shift()!;
+        expect(await endAtOrAfter(100n, end, async () => waits++)).toBe(100n);
+        expect(waits).toBe(2);
+        expect(await endAtOrAfter(0n, end, async () => waits++)).toBe(200n);
+        expect(waits).toBe(2);
     });
 });

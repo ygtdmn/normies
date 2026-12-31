@@ -15,7 +15,6 @@ solc = "0.8.33"
 src = "src"
 test = "test"
 fs_permissions = [
-    { access = "read", path = "../tooling/zombies/out/pool-flat.json" },
     { access = "read", path = "./test/fixtures" },
 ]
 

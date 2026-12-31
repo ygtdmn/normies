@@ -11,12 +11,16 @@ on:
       - "src/arena/**"
       - "src/NormiesArena*.sol"
       - "src/NormiesCanvasStorageV2.sol"
+      - "src/NormiesAccess.sol"
+      - "src/interfaces/**"
       - "script/DeployArena.s.sol"
       - "script/arena-cutover.sh"
       - "script/arena-local.sh"
       - "script/MigrateArena.s.sol"
       - "test/arena/**"
       - "test/audit/arena/**"
+      - "test/PixelMarketBase.t.sol"
+      - "test/mocks/**"
 permissions:
   contents: read
 jobs:

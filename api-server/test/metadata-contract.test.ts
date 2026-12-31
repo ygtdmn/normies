@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildMetadata, withMetadataContract } from "../src/lib/metadata.js";
+
+// Config is evaluated at import time and needs the indexer's address; CI has no .env.
+process.env.PONDER_API_URL = "http://ponder.test";
+const { buildMetadata, withMetadataContract } = await import("../src/lib/metadata.js");
 
 const traits = "0x0000000000000000" as const;
 const image = new Uint8Array(200);

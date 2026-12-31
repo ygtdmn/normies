@@ -3,6 +3,7 @@ import { imageDataCache, traitsCache, decodedTraitsCache } from "./cache.js";
 import {
     getIndexedTokenData,
     getIndexedTokenDataAll,
+    getIndexedTokenDataBatch,
     getIndexedTokenDataCount,
     type IndexedTokenData,
 } from "./ponder-data.js";
@@ -46,6 +47,17 @@ export async function getTokenData(
     imageDataCache.set(tokenId, imageData);
     traitsCache.set(tokenId, data.traitsHex);
     return { imageData, traitsHex: data.traitsHex };
+}
+
+/** Reads the token data that is not cached yet in one request, for whoever is about to need many tokens. */
+export async function warmTokenData(tokenIds: number[]): Promise<void> {
+    const missing = tokenIds.filter((tokenId) => !imageDataCache.has(tokenId) || !traitsCache.has(tokenId));
+    if (missing.length === 0) return;
+    for (const data of Object.values(await getIndexedTokenDataBatch(missing))) {
+        const tokenId = Number(data.tokenId);
+        imageDataCache.set(tokenId, hexToBytes(data.rawImageData));
+        traitsCache.set(tokenId, data.traitsHex);
+    }
 }
 
 export async function getAllTokenData(): Promise<IndexedTokenData[]> {

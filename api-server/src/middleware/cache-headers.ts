@@ -11,13 +11,24 @@ const canvasStatusMaxAge = Math.floor(CANVAS_STATUS_CACHE_TTL_MS / 1000);
 const zombieStatusMaxAge = Math.floor(ZOMBIE_STATUS_CACHE_TTL_MS / 1000);
 const marketMaxAge = Math.max(1, Math.floor(MARKET_CACHE_TTL_MS / 1000));
 
+/** For a 404 or 410: ids that do not exist are asked for a lot, and may exist soon. */
+const NOT_FOUND_CACHE = "public, max-age=30, s-maxage=30";
+
+/** Outermost, so it also covers answers no cacheHeaders saw: an error is not cached unless it is a known "not found". */
+export const errorsNoStore: MiddlewareHandler = async (c, next) => {
+    await next();
+    if (c.res.status >= 400 && c.res.headers.get("Cache-Control") !== NOT_FOUND_CACHE) {
+        c.res.headers.set("Cache-Control", "no-store");
+    }
+};
+
 export const cacheHeaders: MiddlewareHandler = async (c, next) => {
     await next();
     // An error is about this moment, not the resource: a cached 500 or 502 would keep failing for
     // every visitor long after the indexer recovered. A "not found" may be cached briefly.
     const status = c.res.status;
     if (status === 404 || status === 410) {
-        c.header("Cache-Control", "public, max-age=30, s-maxage=30");
+        c.header("Cache-Control", NOT_FOUND_CACHE);
         return;
     }
     if (status >= 400) {

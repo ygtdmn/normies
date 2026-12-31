@@ -1,0 +1,10 @@
+{
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "rootDir": "."
+    },
+    "include": ["src/**/*.ts", "test/**/*.ts"],
+    // These run the indexer's code, whose packages are not installed here.
+    "exclude": ["node_modules", "dist", "test/indexer*.test.ts"]
+}

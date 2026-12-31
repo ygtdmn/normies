@@ -5,6 +5,9 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listingEventStream } from "../src/lib/listing-stream.js";
 
+/** The server compiles as it starts, which takes seconds on a busy machine. */
+const START_TIMEOUT_MS = 30_000;
+
 let child: ChildProcess;
 let origin: string;
 let indexerStatus = 200;
@@ -45,7 +48,7 @@ beforeAll(async () => {
         stdio: ["ignore", "pipe", "pipe"],
     });
     await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("API did not start")), 5_000);
+        const timeout = setTimeout(() => reject(new Error("API did not start")), START_TIMEOUT_MS);
         child.once("exit", (code) => {
             clearTimeout(timeout);
             reject(new Error("API exited with status " + code));
@@ -61,7 +64,7 @@ beforeAll(async () => {
             }
         });
     });
-});
+}, START_TIMEOUT_MS + 5_000);
 
 afterAll(async () => {
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -90,12 +93,12 @@ describe("HTTP service lifecycle", () => {
         }
     });
 
-    it("prevents caching upstream errors and rate-limit responses", async () => {
+    it("caches not found briefly and a rate-limit response never", async () => {
         const headers = { "x-forwarded-for": "192.0.2.3" };
-        // The indexer's "not found" is a 404 for the caller, and like any error it is never cached.
+        // The indexer's "not found" is a 404 for the caller, and the only kind of error that is cached.
         const missing = await fetch(origin + "/history/burned/42", { headers });
         expect(missing.status).toBe(404);
-        expect(missing.headers.get("cache-control")).toBe("no-store");
+        expect(missing.headers.get("cache-control")).toBe("public, max-age=30, s-maxage=30");
         const limited = await fetch(origin + "/history/burned/42", { headers: { ...headers, origin: "https://www.normies.art" } });
         expect(limited.status).toBe(429);
         expect(limited.headers.get("cache-control")).toBe("no-store");
