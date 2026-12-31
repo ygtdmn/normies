@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Config is evaluated at import time and the chain client needs an RPC; CI has no .env.
 process.env.RPC_URL = "http://rpc.test";
+process.env.PONDER_API_URL = "http://ponder.test";
 const PERSONA = "0x00000000000000000000000000000000000000Aa";
 
 const readContract = vi.fn();
